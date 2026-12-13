@@ -1,0 +1,39 @@
+name: e2e lock
+description: >
+  one e2e run at a time on the host of the runners (CI jobs of every repository and local runs of the PC): `acquire` waits
+  for the container pmeig-e2e-lock and creates it, `release` removes it if it is the one of this job. Call `acquire` just
+  before what the e2e start, `release` last with `if: always()`, and raise the timeout of the job by max-wait.
+
+inputs:
+  mode:
+    required: true
+    description: acquire or release
+  ttl:
+    required: false
+    default: '5400'
+    description: seconds after which the lock removes itself (a killed job never blocks for ever)
+  max-wait:
+    required: false
+    default: '3600'
+    description: seconds acquire waits for a busy lock before it fails
+  name:
+    required: false
+    default: 'pmeig-e2e-lock'
+    description: name of the lock, only changed to test the action
+  image:
+    required: false
+    default: 'alpine:latest'
+    description: small image of the lock container
+
+runs:
+  using: composite
+  steps:
+    - name: ${{ inputs.mode }} the e2e lock
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        LOCK_NAME: ${{ inputs.name }}
+        LOCK_TTL: ${{ inputs.ttl }}
+        LOCK_MAX_WAIT: ${{ inputs.max-wait }}
+        LOCK_IMAGE: ${{ inputs.image }}
+      run: bash "$GITHUB_ACTION_PATH/lock.sh" "$MODE"
