@@ -14,7 +14,7 @@ inputs:
     description: seconds after which the lock removes itself (a killed job never blocks for ever)
   max-wait:
     required: false
-    default: '3600'
+    default: '5400'
     description: seconds acquire waits for a busy lock before it fails
   name:
     required: false

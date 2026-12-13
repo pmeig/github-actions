@@ -6,7 +6,7 @@ set -euo pipefail
 
 name="${LOCK_NAME:-pmeig-e2e-lock}"
 ttl="${LOCK_TTL:-5400}"
-max_wait="${LOCK_MAX_WAIT:-3600}"
+max_wait="${LOCK_MAX_WAIT:-5400}"
 interval="${LOCK_INTERVAL:-30}"
 image="${LOCK_IMAGE:-alpine:latest}"
 # computed from the job, not passed from acquire to release: release still finds its lock after an acquire cancelled half way
