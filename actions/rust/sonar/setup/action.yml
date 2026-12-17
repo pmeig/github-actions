@@ -1,0 +1,66 @@
+name: sonar fragment for rust
+description: >
+  write the sonar fragment of a cargo workspace (sources, tests, lcov report of cargo llvm-cov); call it after the
+  tests with coverage, then actions/sonar/scan
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'cargo workspace or crate folder'
+  name:
+    default: ''
+    required: false
+    description: 'fragment name, default rust-<workspace>'
+  output:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragment <output>/<name>'
+  exclusions:
+    default: ''
+    required: false
+    description: 'sonar.exclusions, relative to workspace, comma or newline separated'
+  coverage-exclusions:
+    default: ''
+    required: false
+    description: 'sonar.coverage.exclusions, relative to workspace'
+  crates:
+    default: ''
+    required: false
+    description: 'crate folders relative to workspace, default every Cargo.toml with a [package]'
+  report:
+    default: ''
+    required: false
+    description: "lcov report(s) relative to workspace, default coverage/rust.lcov, coverage/lcov.info, lcov.info or target/llvm-cov/lcov.info; 'none' without coverage"
+  clippy:
+    default: 'false'
+    required: false
+    description: 'sonar.rust.clippy.enabled (needs cargo where the scan runs)'
+
+outputs:
+  fragment:
+    value: ${{ steps.fragment.outputs.fragment }}
+    description: folder of the fragment, to publish (artifact or cache)
+  name:
+    value: ${{ steps.fragment.outputs.name }}
+    description: fragment name, to list in the input expect of sonar/scan
+  coverage:
+    value: ${{ steps.fragment.outputs.coverage }}
+    description: coverage report path(s) of the fragment, repository-relative, comma separated
+
+runs:
+  using: composite
+  steps:
+    - name: rust sonar fragment
+      id: fragment
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        NAME: ${{ inputs.name }}
+        OUTPUT: ${{ inputs.output }}
+        CRATES: ${{ inputs.crates }}
+        REPORT: ${{ inputs.report }}
+        EXCLUSIONS: ${{ inputs.exclusions }}
+        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
+        CLIPPY: ${{ inputs.clippy }}
+      run: bash "$GITHUB_ACTION_PATH/setup.sh"

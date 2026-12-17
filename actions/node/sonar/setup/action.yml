@@ -44,6 +44,20 @@ inputs:
     default: 'npm'
     description: deprecated, unused (the lcov report is found without the test runner)
     required: false
+  fragment:
+    default: 'false'
+    required: false
+    description: >
+      'true': write the sonar fragment of the module for actions/sonar/scan instead of its sonar-project.properties
+      (an existing file of the module is then ignored; inputs key and manager too; lcov 'none' without coverage)
+  name:
+    default: ''
+    required: false
+    description: 'fragment name, default node-<workspace> (with fragment)'
+  output:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragment <output>/<name> (with fragment)'
 
 outputs:
   config:
@@ -52,12 +66,38 @@ outputs:
   key:
     value: ${{ steps.properties.outputs.key }}
     description: sonar.projectKey used
+  fragment:
+    value: ${{ steps.fragment.outputs.fragment }}
+    description: folder of the fragment, to publish (with fragment)
+  name:
+    value: ${{ steps.fragment.outputs.name }}
+    description: fragment name (with fragment)
+  coverage:
+    value: ${{ inputs.fragment == 'true' && steps.fragment.outputs.coverage || steps.coverage.outputs.coverage }}
+    description: lcov report path(s), repository-relative, comma separated
 
 runs:
   using: composite
   steps:
+    - name: node sonar fragment
+      id: fragment
+      if: ${{ inputs.fragment == 'true' }}
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        NAME: ${{ inputs.name }}
+        OUTPUT: ${{ inputs.output }}
+        SOURCES: ${{ inputs.sources }}
+        TESTS: ${{ inputs.sources-test }}
+        TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
+        EXCLUSIONS: ${{ inputs.exclusion }}
+        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
+        LCOV: ${{ inputs.lcov }}
+        TSCONFIG: ${{ inputs.tsconfig }}
+      run: bash "$GITHUB_ACTION_PATH/fragment.sh"
     - name: create sonar-project.properties
       id: properties
+      if: ${{ inputs.fragment != 'true' }}
       shell: bash
       working-directory: ${{ inputs.workspace }}
       env:
@@ -137,3 +177,19 @@ runs:
 
         echo "key=$key" >> $GITHUB_OUTPUT
         cat sonar-project.properties
+
+    - name: coverage report path
+      id: coverage
+      if: ${{ inputs.fragment != 'true' }}
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+      run: |
+        module=$(realpath --relative-to="$GITHUB_WORKSPACE" "$WORKSPACE")
+        reports=$(sed -n 's/^sonar\.javascript\.lcov\.reportPaths=//p' "$WORKSPACE/sonar-project.properties" | tr -d '\r' | tr ',' '\n' |
+          while IFS= read -r report
+          do
+            report=${report#./}
+            [ -z "$report" ] || { [ "$module" = . ] && echo "$report" || echo "$module/$report"; }
+          done | paste -sd, -)
+        echo "coverage=$reports" >> "$GITHUB_OUTPUT"
