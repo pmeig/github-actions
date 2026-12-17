@@ -14,9 +14,9 @@ described by a fragment should not be listed there.
 
 ## Pipeline: modules in parallel, then one scan
 
-Each module job builds, tests, writes its fragment and uploads it as `sonar-part-<name>` (kept one day); the
-`sonar` job downloads the parts and scans. The last fragment of each module also lives in the GitHub Actions cache:
-an unchanged module is neither built nor tested.
+Each module job builds, tests, writes its fragment and uploads it as `sonar-part-<name>-<hash>` (kept 90 days);
+the `sonar` job downloads the parts and scans. An unchanged module is neither built nor tested: `sonar/restore`
+takes the artifact of the same name from the latest successful run of `main`. Nothing is deleted.
 
 ```yaml
 jobs:
@@ -24,35 +24,30 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write         # only to delete the previous saved fragment
+      actions: read          # sonar/restore reads the artifacts of other runs
     steps:
       - uses: actions/checkout@v6
       - id: module           # computed once, before the build
         run: echo "hash=${{ hashFiles('windows/**', '!**/target/**', '!**/coverage/**', '!**/node_modules/**') }}" >> "$GITHUB_OUTPUT"
-      - id: saved            # the fragment of this exact state of the module
-        uses: actions/cache/restore@v5
+      - id: saved
+        uses: pmeig/github-actions/actions/sonar/restore@main
         with:
-          path: sonar-fragments/rust
-          key: sonar-fragment|rust|${{ steps.module.outputs.hash }}
-      - if: steps.saved.outputs.cache-hit != 'true'    # absent: rebuild
+          name: rust
+          hash: ${{ steps.module.outputs.hash }}
+      - if: steps.saved.outputs.found != 'true'    # absent or expired: rebuild
         run: bash .github/ci/rust.sh
-      - if: steps.saved.outputs.cache-hit != 'true'
+      - if: steps.saved.outputs.found != 'true'
         uses: pmeig/github-actions/actions/rust/sonar/setup@main
         with:
           workspace: windows
           name: rust
-      - if: steps.saved.outputs.cache-hit != 'true'    # the new report replaces the previous one
-        uses: pmeig/github-actions/actions/sonar/save@main
+      - uses: actions/upload-artifact@v6    # also when restored: the 90 days start again
         with:
-          name: rust
-          hash: ${{ steps.module.outputs.hash }}
-      - uses: actions/upload-artifact@v6
-        with:
-          name: sonar-part-rust
+          name: sonar-part-rust-${{ steps.module.outputs.hash }}
           path: sonar-fragments/rust
           if-no-files-found: error
           overwrite: true    # re-run of this job
-          retention-days: 1
+          retention-days: 90
   # web, android: the same, each with its own name
 
   sonar:
@@ -70,12 +65,9 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 ```
 
-- The hash is computed once, before the build.
 - Put in the hash everything that changes the result of the module (shared code, lockfiles, the workflow).
-- No `restore-keys`: it would bring back the fragment of an older state. No entry (module changed, or evicted
-  after 7 days unused) means rebuild.
-- One saved fragment per module and per ref: a pull request reads the one of its base branch and keeps its own.
-  Without `actions: write`, the previous entries stay until evicted (warning, the job does not fail).
+- Only a successful run of `main` of this repository is trusted: run the pipeline on pushes to `main` too.
+- A repository whose artifact retention is shorter than 90 days shortens it.
 - `expect` lists every module, `main` included: a missing part fails the scan.
 - The type-aware TypeScript rules need `node_modules` in the `sonar` job.
 

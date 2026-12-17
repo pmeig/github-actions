@@ -18,7 +18,7 @@ inputs:
     description: >
       prefix of the artifacts of this run holding the fragments, e.g. 'sonar-part-': they are downloaded into
       prefix of the artifacts of this run holding the fragments, e.g. 'sonar-part-': they are downloaded into
-      fragments (upload them with retention-days: 1). Empty: nothing downloaded
+      fragments (upload them with retention-days: 90). Empty: nothing downloaded
     default: ''
     required: false
     description: 'fragment names that must be there, comma or newline separated: give every module, so that none leaves the analysis'

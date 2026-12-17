@@ -95,5 +95,21 @@ ok 'assemble coverage inputs' env PROPERTIES=extra.properties FRAGMENTS=none JAC
 ok 'coverage inputs listed' line extra.properties 'sonar.coverage.jacoco.xmlReportPaths=api/jacoco.xml,batch/jacoco.xml'
 
 
+cat > bin/gh <<'STUB'
+#!/usr/bin/env bash
+case "$2" in
+  */artifacts?name=sonar-part-rust-abc\&*) printf '12\n11\n' ;;
+  */runs/12) echo failure ;;
+  */runs/11) echo success ;;
+esac
+STUB
+chmod +x bin/gh
+find_() { : > found; PATH="$repo/bin:$PATH" ARTIFACT=$1 BRANCH=main GITHUB_OUTPUT="$repo/found" bash "$actions/sonar/restore/find.sh"; }
+ok 'restore: found' find_ sonar-part-rust-abc
+ok 'latest successful run' line found 'run-id=11'
+ok 'restore: absent' find_ sonar-part-rust-def
+ok 'rebuild signal' line found 'found=false'
+ko 'bad artifact name' 'invalid artifact name' find_ 'a&b'
+
 echo "failures: $failures"
 [ "$failures" -eq 0 ]
