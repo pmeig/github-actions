@@ -94,14 +94,6 @@ ok 'configuration not created' test ! -e absent.properties
 ok 'assemble coverage inputs' env PROPERTIES=extra.properties FRAGMENTS=none JACOCO_COVERAGE=$'api/jacoco.xml,\nbatch/jacoco.xml' bash "$actions/sonar/scan/assemble.sh"
 ok 'coverage inputs listed' line extra.properties 'sonar.coverage.jacoco.xmlReportPaths=api/jacoco.xml,batch/jacoco.xml'
 
-cat > bin/gh <<'STUB'
-#!/usr/bin/env bash
-if [ "$2" = -X ]; then echo "$4" >> deleted; else printf '1 sonar-part-rust\n2 coverage-web\n3 sonar-part-web\n'; fi
-STUB
-chmod +x bin/gh
-ok 'delete the parts' env PREFIX=sonar-part- GITHUB_RUN_ID=7 PATH="$repo/bin:$PATH" bash "$actions/sonar/scan/delete-artifacts.sh"
-ok 'only the parts' test "$(cat deleted | tr '\n' ' ')" = 'repos/owner/demo/actions/artifacts/1 repos/owner/demo/actions/artifacts/3 '
-ko 'empty prefix refused' 'invalid artifact prefix' env PREFIX='*' bash "$actions/sonar/scan/delete-artifacts.sh"
 
 echo "failures: $failures"
 [ "$failures" -eq 0 ]

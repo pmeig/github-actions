@@ -14,21 +14,26 @@ described by a fragment should not be listed there.
 
 ## Pipeline: modules in parallel, then one scan
 
-Each module job builds, tests, writes its fragment and uploads it as `sonar-part-<name>`; the `sonar` job
-downloads the parts, scans, then deletes them. The last fragment of each module also lives in the GitHub Actions
-cache, which the deletion does not touch: an unchanged module is neither built nor tested.
+Each module job builds, tests, writes its fragment and uploads it as `sonar-part-<name>` (kept one day); the
+`sonar` job downloads the parts and scans. The last fragment of each module also lives in the GitHub Actions cache:
+an unchanged module is neither built nor tested.
 
 ```yaml
 jobs:
   rust:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write         # only to delete the previous saved fragment
     steps:
       - uses: actions/checkout@v6
+      - id: module           # computed once, before the build
+        run: echo "hash=${{ hashFiles('windows/**', '!**/target/**', '!**/coverage/**', '!**/node_modules/**') }}" >> "$GITHUB_OUTPUT"
       - id: saved            # the fragment of this exact state of the module
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: sonar-fragments/rust
-          key: sonar-rust-${{ hashFiles('windows/**', '!**/target/**', '!**/coverage/**', '!**/node_modules/**') }}
+          key: sonar-fragment|rust|${{ steps.module.outputs.hash }}
       - if: steps.saved.outputs.cache-hit != 'true'    # absent: rebuild
         run: bash .github/ci/rust.sh
       - if: steps.saved.outputs.cache-hit != 'true'
@@ -36,6 +41,11 @@ jobs:
         with:
           workspace: windows
           name: rust
+      - if: steps.saved.outputs.cache-hit != 'true'    # the new report replaces the previous one
+        uses: pmeig/github-actions/actions/sonar/save@main
+        with:
+          name: rust
+          hash: ${{ steps.module.outputs.hash }}
       - uses: actions/upload-artifact@v6
         with:
           name: sonar-part-rust
@@ -48,9 +58,6 @@ jobs:
   sonar:
     needs: [rust, web, android]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write         # deletes the sonar-part-* artifacts of the run
     steps:
       - uses: actions/checkout@v6
         with:
@@ -63,12 +70,13 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 ```
 
-- Put in the cache key everything that changes the result of the module (shared code, lockfiles, the workflow).
+- The hash is computed once, before the build.
+- Put in the hash everything that changes the result of the module (shared code, lockfiles, the workflow).
 - No `restore-keys`: it would bring back the fragment of an older state. No entry (module changed, or evicted
   after 7 days unused) means rebuild.
-- A pull request reads the caches of its base branch; `actions/cache` saves only when the job succeeds.
-- `expect` lists every module, `main` included: a missing part fails the scan. Parts are kept when the scan
-  fails; after a successful one they are gone, so run all the jobs again, not the `sonar` job alone.
+- One saved fragment per module and per ref: a pull request reads the one of its base branch and keeps its own.
+  Without `actions: write`, the previous entries stay until evicted (warning, the job does not fail).
+- `expect` lists every module, `main` included: a missing part fails the scan.
 - The type-aware TypeScript rules need `node_modules` in the `sonar` job.
 
 ## Coverage outputs
