@@ -1,0 +1,166 @@
+name: android e2e
+description: >
+  run the Maestro flows of an Android app on Docker emulators, the whole sequence in one step: android/setup,
+  maestro/setup, download of the APK artifact, android/emulator, a prepare script, maestro/test (flows split evenly
+  across the emulators), the report and log artifacts, and android/emulator/stop even after a failure or a cancel.
+  The job must run on a runner with Docker, KVM and the repository checked out (actions/checkout and a JDK before:
+  Maestro needs Java).
+
+inputs:
+  apk-artifact:
+    required: true
+    description: name of the artifact holding the APK (uploaded by an earlier job)
+  apk-path:
+    required: true
+    description: path of the APK once the artifact is downloaded (the folder is the download folder), relative to the workspace
+  working-directory:
+    required: false
+    default: '.'
+    description: folder of the Maestro suite; the flows and the output folder are relative to it
+  flows:
+    required: false
+    default: 'flows/*.yaml'
+    description: >
+      shell glob (relative to `working-directory`) of the flow files, run one by one so that Maestro splits them across
+      the emulators (a folder would be ONE flow and use a single device)
+  devices:
+    required: false
+    default: '2'
+    description: number of emulators wanted, at most (the action starts fewer when the host cannot carry them)
+  memory-per-emulator:
+    required: false
+    default: 'auto'
+    description: MB of host memory counted per emulator (see android/emulator)
+  android-api:
+    required: false
+    default: '34'
+    description: API level of the system image (see android/emulator)
+  prepare-script:
+    required: false
+    default: ''
+    description: >
+      script run once the emulators are up, with the adb serials separated by comma as its only argument (language,
+      time zone, animations, test files...). Path relative to the workspace; empty = none.
+  env:
+    required: false
+    default: ''
+    description: variables given to the flows, one KEY=VALUE per line (see maestro/test)
+  output:
+    required: false
+    default: 'report'
+    description: folder of the Maestro report and debug output, relative to `working-directory`
+  cmdline-tools-version:
+    required: false
+    default: '15859902'
+    description: version of the Android command line tools (see android/setup)
+  sdk-packages:
+    required: false
+    default: 'platform-tools'
+    description: Android SDK packages to install, separated by space (see android/setup)
+  maestro-version:
+    required: false
+    default: '2.11.0'
+    description: version of the Maestro CLI (see maestro/setup)
+  report-artifact:
+    required: false
+    default: 'e2e-android-report'
+    description: name of the artifact of the JUnit report (report.xml)
+  logs-artifact:
+    required: false
+    default: 'e2e-android-logs'
+    description: name of the artifact of the logs and screenshots (the output folder without report.xml, and the logcat of a failure)
+  retention-days:
+    required: false
+    default: '3'
+    description: days the two artifacts are kept
+
+outputs:
+  devices:
+    value: ${{ steps.emulators.outputs.devices }}
+    description: adb serials of the emulators used, separated by comma
+  report:
+    value: ${{ steps.flows.outputs.report }}
+    description: path of the JUnit report
+  flows:
+    value: ${{ steps.list.outputs.files }}
+    description: the flow files run, separated by space
+
+runs:
+  using: composite
+  steps:
+    - uses: pmeig/github-actions/actions/android/setup@main
+      with:
+        cmdline-tools-version: ${{ inputs.cmdline-tools-version }}
+        packages: ${{ inputs.sdk-packages }}
+    - uses: pmeig/github-actions/actions/maestro/setup@main
+      with:
+        version: ${{ inputs.maestro-version }}
+    - id: apk
+      name: folder of the APK
+      shell: bash
+      env:
+        APK: ${{ inputs.apk-path }}
+      run: echo "folder=$(dirname "$APK")" >> "$GITHUB_OUTPUT"
+    - uses: actions/download-artifact@v7
+      with:
+        name: ${{ inputs.apk-artifact }}
+        path: ${{ steps.apk.outputs.folder }}
+    # the emulators of this job are removed by the last step, whatever happens before
+    - id: emulators
+      uses: pmeig/github-actions/actions/android/emulator@main
+      with:
+        count: ${{ inputs.devices }}
+        android-api: ${{ inputs.android-api }}
+        memory-per-emulator: ${{ inputs.memory-per-emulator }}
+        apk: ${{ inputs.apk-path }}
+    - name: prepare the devices
+      if: inputs.prepare-script != ''
+      shell: bash
+      env:
+        SCRIPT: ${{ inputs.prepare-script }}
+        DEVICES: ${{ steps.emulators.outputs.devices }}
+      run: bash "$SCRIPT" "$DEVICES"
+    - id: list
+      name: list the flows
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PATTERN: ${{ inputs.flows }}
+      run: bash "${{ github.action_path }}/list-flows.sh" "$PATTERN"
+    - id: flows
+      uses: pmeig/github-actions/actions/maestro/test@main
+      with:
+        flows: ${{ steps.list.outputs.files }}
+        devices: ${{ steps.emulators.outputs.devices }}
+        working-directory: ${{ inputs.working-directory }}
+        env: ${{ inputs.env }}
+        output: ${{ inputs.output }}
+    # what the device logged, to find why a flow failed (the screenshots of the failed steps are in the report)
+    - name: logcat of the devices
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        DEVICES: ${{ steps.emulators.outputs.devices }}
+        OUTPUT: ${{ inputs.working-directory }}/${{ inputs.output }}
+      run: bash "${{ github.action_path }}/logcat.sh" "$OUTPUT" "$DEVICES"
+    - uses: actions/upload-artifact@v6
+      if: ${{ !cancelled() }}
+      with:
+        name: ${{ inputs.report-artifact }}
+        path: ${{ inputs.working-directory }}/${{ inputs.output }}/report.xml
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: warn
+    - uses: actions/upload-artifact@v6
+      if: ${{ !cancelled() }}
+      with:
+        name: ${{ inputs.logs-artifact }}
+        path: |
+          ${{ inputs.working-directory }}/${{ inputs.output }}
+          !${{ inputs.working-directory }}/${{ inputs.output }}/report.xml
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: warn
+    - uses: pmeig/github-actions/actions/android/emulator/stop@main
+      if: ${{ always() }}
+      with:
+        devices: ${{ steps.emulators.outputs.devices }}
+        label: ${{ steps.emulators.outputs.label }}
