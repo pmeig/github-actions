@@ -1,0 +1,61 @@
+name: project
+description: find type of project
+
+inputs:
+  modules:
+    required: false
+    description: all modules by space
+    default: ''
+
+outputs:
+  value:
+    value: ${{ steps.modules.outputs.value }}${{ inputs.modules }}
+  types:
+    value: ${{ steps.type.outputs.value }}
+
+runs:
+  using: composite
+  steps:
+    - name: retrieve modules
+      if: ${{ inputs.modules == '' }}
+      id: modules
+      run: |
+        for pathFile in $(find . -depth 2 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 2 -o -name 'package.json' -depth 2 -o -name 'Cargo.toml' -depth 2)
+        do
+          module="$(echo "$pathFile" | cut -d'/' -f2)"
+          modules="$module $modules"
+        done
+        echo "value=$modules" >> $GITHUB_OUTPUT
+    - name: type
+      id: type
+      run: |
+        json='{}'
+        for module in ${{ steps.modules.outputs.value }}${{ inputs.modules }}
+        do
+          type=''
+          pathFile="$(find "$module" -depth 1 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 1 -o -name 'package.json' -depth 1 -o -name 'Cargo.toml' -depth 1)"
+          if [[ "$pathFile" = *"gradle.properties" ]]
+          then
+            type='gradle'
+          fi
+          if [[ "$pathFile" = *"pom.xml"  ]]
+          then
+            type='maven'
+          fi
+          if [[ "$pathFile" = *"package.json"  ]]
+          then
+            type='node'
+          fi
+          if [[ "$pathFile" = *"Cargo.toml"  ]]
+          then
+            type='rust'
+          fi
+          manifest="$(find $(dirname "$pathFile") -name 'AndroidManifest.xml' -type f)"
+          name="$type"
+          if [ -n "$manifest" ]
+          then
+            name='android'
+          fi
+          json="$(echo "$json" | jq --arg name "$name" --arg type "$type" --arg file "$pathFile" -rc '.[$name] += [{type: $type, path: $file}]')"
+        done
+        echo "value=$json" >> $GITHUB_OUTPUT
