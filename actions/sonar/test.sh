@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the fragment scripts, the assembly and the checks of the scan (npx replaced by a stub).
+# Tests of the fragment scripts, the assembly and the checks of the scan (npx replaced by a stub), after the action manifests.
 # bash actions/sonar/test.sh
 set -uo pipefail
 actions=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -39,6 +39,20 @@ rust() { WORKSPACE=win NAME=rust bash "$actions/rust/sonar/setup/setup.sh"; }
 gradle() { WORKSPACE=droid NAME=droid bash "$actions/gradle/sonar/setup/setup.sh"; }
 node_() { WORKSPACE=web NAME=web TEST_INCLUSIONS='**/*.spec.ts' EXCLUSIONS='**/*.spec.ts' bash "$actions/node/sonar/setup/fragment.sh"; }
 assemble() { bash "$actions/sonar/scan/assemble.sh"; }
+
+# every action.yml of the repository; needs a python3 with PyYAML, that of WSL on Windows
+manifests() (
+  cd "$actions" || exit 1
+  for python in python3 python 'wsl.exe -e python3'; do
+    if $python -c 'import yaml' > /dev/null 2>&1; then
+      $python - . < manifests.py
+      exit
+    fi
+  done
+  echo 'python3 with PyYAML not found'
+  exit 1
+)
+ok 'action manifests: no duplicate key, inputs declared' manifests
 
 ok 'rust fragment' rust
 ok 'rust: the three kinds of lcov paths' test "$(grep -cxF 'SF:win/crates/core/src/lib.rs' sonar-fragments/rust/reports/1-rust.lcov)" = 3

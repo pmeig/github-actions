@@ -97,7 +97,7 @@ runs:
         ${{ steps.manager.outputs.value }} config set registry=https://registry.npmjs.org/
         if [ -n "${{ inputs.remote-user }}" ]
         then
-          export AUTH_REMOTE=$(echo -n ${{ inputs.remote-user }}:${{ inputs.remote-password }} | base64 -w0)
+          export AUTH_REMOTE=$(echo -n ${{ inputs.remote-user }}:${{ inputs.remote-token }} | base64 -w0)
           echo "//registry.npmjs.org/:_auth=$AUTH_REMOTE" >> ~/.npmrc
         else
           echo "//registry.npmjs.org/:_authToken=${{ inputs.remote-token }}" >> ~/.npmrc
