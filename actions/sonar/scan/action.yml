@@ -1,0 +1,109 @@
+name: sonar scan
+description: >
+  single scan of the project with its quality gate. With module fragments (rust, gradle, node sonar setup) or coverage
+  inputs, it first completes sonar-project.properties with them; else it scans the existing configuration as is.
+
+inputs:
+  properties:
+    default: 'sonar-project.properties'
+    required: false
+    description: 'properties file of the project; completed (created when missing) when assembling, then at the repository root'
+  fragments:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder holding the fragments (searched at any depth)'
+  artifacts:
+    default: ''
+    required: false
+    description: >
+      prefix of the artifacts of this run holding the fragments, e.g. 'sonar-part-': they are downloaded into
+      prefix of the artifacts of this run holding the fragments, e.g. 'sonar-part-': they are downloaded into
+      fragments (upload them with retention-days: 90). Empty: nothing downloaded
+    default: ''
+    required: false
+    description: 'fragment names that must be there, comma or newline separated: give every module, so that none leaves the analysis'
+  key:
+    default: ''
+    required: false
+    description: 'sonar.projectKey of a generated properties file, default the repository name'
+  jacoco-coverage:
+    default: ''
+    required: false
+    description: 'output coverage of a gradle or java setup without fragment, comma or newline separated, repository-relative'
+  javascript-coverage:
+    default: ''
+    required: false
+    description: 'output coverage of a node setup without fragment'
+  rust-coverage:
+    default: ''
+    required: false
+    description: 'output coverage of a rust setup whose fragment is not under fragments'
+  host:
+    default: ''
+    required: false
+    description: 'host of sonar, default env SONAR_HOST_URL, else http://sonar:9000'
+  token:
+    default: ''
+    required: false
+    description: 'token, default env SONAR_TOKEN'
+  version:
+    default: ''
+    required: false
+    description: 'sonar.projectVersion'
+  branch:
+    default: ''
+    required: false
+    description: 'sonar.branch.name (the server must handle branches), empty: not sent'
+  quality:
+    default: 'true'
+    required: false
+    description: 'wait for the quality gate and fail with it'
+
+outputs:
+  reports:
+    value: ${{ steps.assemble.outputs.reports }}
+    description: 'the reports of an assembled scan, one property=path per line (empty without fragment nor coverage input)'
+
+runs:
+  using: composite
+  steps:
+    - name: download the fragments
+      if: ${{ inputs.artifacts != '' }}
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        pattern: ${{ inputs.artifacts }}*
+        path: ${{ inputs.fragments }}
+    - name: assemble the fragments
+      id: assemble
+      shell: bash
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+        FRAGMENTS: ${{ inputs.fragments }}
+        EXPECT: ${{ inputs.expect }}
+        KEY: ${{ inputs.key }}
+        JACOCO_COVERAGE: ${{ inputs.jacoco-coverage }}
+        JAVASCRIPT_COVERAGE: ${{ inputs.javascript-coverage }}
+        RUST_COVERAGE: ${{ inputs.rust-coverage }}
+      run: bash "$GITHUB_ACTION_PATH/assemble.sh"
+    - name: node available
+      id: node
+      shell: bash
+      run: |
+        command -v npx > /dev/null || echo "missing=true" >> "$GITHUB_OUTPUT"
+    - name: node for the scanner
+      if: ${{ steps.node.outputs.missing == 'true' }}
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: '24'
+        package-manager-cache: false
+    - name: scan
+      shell: bash
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+        HOST: ${{ inputs.host }}
+        TOKEN: ${{ inputs.token }}
+        VERSION: ${{ inputs.version }}
+        BRANCH: ${{ inputs.branch }}
+        WAIT: ${{ inputs.quality }}
+      run: bash "$GITHUB_ACTION_PATH/scan.sh"
+

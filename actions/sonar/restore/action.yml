@@ -1,0 +1,49 @@
+name: sonar restore fragment
+description: >
+  take the fragment of an unchanged module from the artifact <prefix><name>-<hash> of the latest successful run of
+  the main branch (permission actions: read). Output found = 'false' (absent or expired): the module must be rebuilt
+
+inputs:
+  name:
+    required: true
+    description: 'fragment name, as given to the setup'
+  hash:
+    required: true
+    description: 'hash of everything that changes the result of the module'
+  prefix:
+    default: 'sonar-part-'
+    required: false
+    description: 'artifact name prefix'
+  branch:
+    default: ''
+    required: false
+    description: 'branch whose runs are trusted, default the default branch of the repository'
+  output:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragment <output>/<name>'
+
+outputs:
+  found:
+    value: ${{ steps.find.outputs.found }}
+    description: "'true' when the fragment was restored, 'false': rebuild the module"
+
+runs:
+  using: composite
+  steps:
+    - name: find the report artifact
+      id: find
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.prefix }}${{ inputs.name }}-${{ inputs.hash }}
+        BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/find.sh"
+    - name: download the report artifact
+      if: ${{ steps.find.outputs.found == 'true' }}
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        name: ${{ inputs.prefix }}${{ inputs.name }}-${{ inputs.hash }}
+        path: ${{ inputs.output }}/${{ inputs.name }}
+        run-id: ${{ steps.find.outputs.run-id }}
+        github-token: ${{ github.token }}

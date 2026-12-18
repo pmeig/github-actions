@@ -1,0 +1,76 @@
+name: sonar fragment for gradle
+description: >
+  write the sonar fragment of a gradle build (JVM or Android): sources, tests, compiled classes and jacoco XML
+  reports; call it after the tests with coverage (the build applies jacoco), then actions/sonar/scan
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'folder of the gradle build'
+  name:
+    default: ''
+    required: false
+    description: 'fragment name, default gradle-<workspace>'
+  output:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragment <output>/<name>'
+  exclusions:
+    default: ''
+    required: false
+    description: 'sonar.exclusions, relative to workspace, comma or newline separated'
+  coverage-exclusions:
+    default: ''
+    required: false
+    description: 'sonar.coverage.exclusions, relative to workspace'
+  modules:
+    default: ''
+    required: false
+    description: 'gradle modules (folders relative to workspace), default every folder with src/main or src/test'
+  source-sets:
+    default: 'main'
+    required: false
+    description: "source sets analysed as sources, e.g. 'main,debug'"
+  report:
+    default: ''
+    required: false
+    description: "jacoco XML report(s) relative to workspace, default every XML under <module>/build/reports/jacoco; 'none' without coverage"
+  binaries:
+    default: ''
+    required: false
+    description: 'compiled class folders relative to workspace, default the usual folders of each module'
+  test-binaries:
+    default: ''
+    required: false
+    description: 'compiled test class folders, read only with binaries'
+
+outputs:
+  fragment:
+    value: ${{ steps.fragment.outputs.fragment }}
+    description: folder of the fragment, to publish (artifact or cache)
+  name:
+    value: ${{ steps.fragment.outputs.name }}
+    description: fragment name, to list in the input expect of sonar/scan
+  coverage:
+    value: ${{ steps.fragment.outputs.coverage }}
+    description: coverage report path(s) of the fragment, repository-relative, comma separated
+
+runs:
+  using: composite
+  steps:
+    - name: gradle sonar fragment
+      id: fragment
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        NAME: ${{ inputs.name }}
+        OUTPUT: ${{ inputs.output }}
+        MODULES: ${{ inputs.modules }}
+        SOURCE_SETS: ${{ inputs.source-sets }}
+        REPORT: ${{ inputs.report }}
+        BINARIES: ${{ inputs.binaries }}
+        TEST_BINARIES: ${{ inputs.test-binaries }}
+        EXCLUSIONS: ${{ inputs.exclusions }}
+        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
+      run: bash "$GITHUB_ACTION_PATH/setup.sh"

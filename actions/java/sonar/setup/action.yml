@@ -46,6 +46,9 @@ outputs:
   jacoco-version:
     value: ${{ steps.jacoco.outputs.version }}
     description: latest version jacoco plugin
+  coverage:
+    value: ${{ steps.coverage.outputs.coverage }}
+    description: jacoco XML report path, repository-relative (written by the maven build that follows)
 
 runs:
   using: composite
@@ -71,3 +74,12 @@ runs:
         workspace: ${{ inputs.workspace }}
         host: ${{ inputs.host }}
         token: ${{ inputs.token }}
+
+    - name: coverage report path
+      id: coverage
+      shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+      run: |
+        report=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$WORKSPACE/sonar-report/target/site/jacoco-aggregate/jacoco.xml")
+        echo "coverage=$report" >> "$GITHUB_OUTPUT"
