@@ -1,7 +1,7 @@
 name: sonar download fragments
 description: >
   download the sonar fragments of the modules: for each expected module the artifact <prefix><module>-<hash> of this run,
-  else the newest one of a successful run of the main branch (permission actions: read). Fails when a module has none.
+  else the newest one of another successful run of the same workflow (any branch, never a fork; permission actions: read). Fails when a module has none.
   Run it before actions/sonar/scan
 
 inputs:
@@ -19,7 +19,7 @@ inputs:
   branch:
     default: ''
     required: false
-    description: 'branch whose runs are trusted for a module absent from this run, default the default branch of the repository'
+    description: 'restrict the runs searched for a module absent from this run to this branch, default any branch'
 
 outputs:
   restored:
@@ -49,7 +49,7 @@ runs:
           compgen -G "$FRAGMENTS/$PREFIX$module-*" > /dev/null || missing+="$module,"
         done
         echo "modules=${missing%,}" >> "$GITHUB_OUTPUT"
-    - name: fragments of the latest successful run of the branch
+    - name: fragments of the latest successful run of the workflow
       id: previous
       if: ${{ steps.missing.outputs.modules != '' }}
       shell: bash
@@ -57,23 +57,25 @@ runs:
         MODULES: ${{ steps.missing.outputs.modules }}
         PREFIX: ${{ inputs.prefix }}
         FRAGMENTS: ${{ inputs.fragments }}
-        BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+        BRANCH: ${{ inputs.branch }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        # newest artifact <base>-<hash> of a successful run of BRANCH (never of a fork), as "<run> <name>"
+        # newest artifact <base>-<hash> of another successful run of this workflow (never of a fork), as "<run> <name>"
         find_artifact() {
           local page out run name
+          local workflow
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id | tr -d '\r')
           for page in $(seq 1 10)
           do
             out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=$page" --jq '(.artifacts | length),
               (.artifacts | sort_by(.created_at) | reverse | .[]
-                | select((.expired | not) and (.name | startswith(env.BASE + "-")) and .workflow_run.head_branch == env.BRANCH
+                | select((.expired | not) and (.name | startswith(env.BASE + "-")) and (env.BRANCH == "" or .workflow_run.head_branch == env.BRANCH)
                     and .workflow_run.head_repository_id == .workflow_run.repository_id)
                 | [.workflow_run.id, .name] | @tsv)' | tr -d '\r')
             while IFS=$'\t' read -r run name
             do
-              [ -n "$run" ] || continue
-              if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion | tr -d '\r')" = success ]
+              [ -n "$run" ] && [ "$run" != "$GITHUB_RUN_ID" ] || continue
+              if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.conclusion, .workflow_id] | @tsv' | tr -d '\r')" = "success	$workflow" ]
               then
                 printf '%s %s\n' "$run" "$name"
                 return 0
@@ -88,7 +90,7 @@ runs:
           found=$(find_artifact)
           if [ -z "$found" ]
           then
-            echo "::error title=sonar::no fragment $BASE-<hash>: neither in this run nor in a successful run of $BRANCH (absent or expired)"
+            echo "::error title=sonar::no fragment $BASE-<hash>: neither in this run nor in another successful run of this workflow (absent or expired)"
             exit 1
           fi
           gh run download "${found%% *}" --name "${found#* }" --dir "$FRAGMENTS/${found#* }"
