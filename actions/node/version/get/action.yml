@@ -1,0 +1,29 @@
+name: node version get
+description: read a value of the package.json of a node project, by a key with dots (successive JSON keys)
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: folder of the node project (package.json), relative to the repository root
+  key:
+    required: true
+    description: "keys separated by dots, one per JSON level (e.g. `engines.node`, `version`); a key holding a dot itself is not reachable"
+
+outputs:
+  value:
+    value: ${{ steps.get.outputs.value }}
+    description: value found at the key (a string as is, any other JSON compact); empty when the key is absent
+
+runs:
+  using: composite
+  steps:
+    - name: get
+      id: get
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        KEY: ${{ inputs.key }}
+      run: |
+        value=$(jq -r --arg key "$KEY" 'getpath($key | split(".")) // empty | if type == "string" then . else tojson end' package.json)
+        echo "value=$value" >> "$GITHUB_OUTPUT"

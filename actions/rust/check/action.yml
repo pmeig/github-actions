@@ -1,0 +1,171 @@
+name: rust check
+description: >
+  install the rust toolchain and run every check of a cargo workspace as separate steps (format, clippy, tests with lcov coverage,
+  optional second clippy, audit); every check runs, the action fails at the end. On a format error,
+  <coverage-dir>/fmt.patch holds the fix. The lcov report feeds actions/rust/sonar/setup
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'cargo workspace folder, relative to the repository root'
+  packages:
+    default: ''
+    required: false
+    description: "crates to lint and test (cargo -p), space separated, default the whole workspace"
+  test-features:
+    default: ''
+    required: false
+    description: 'features passed to cargo llvm-cov, e.g. keyfly-core/e2e'
+  extra-clippy-package:
+    default: ''
+    required: false
+    description: "crate linted apart, without --all-features (e.g. a Tauri app), empty to skip"
+  frontend-stub:
+    default: ''
+    required: false
+    description: "folder holding the front build that tauri generate_context! needs (e.g. app/dist/app/browser), an index.html stub is created there when missing"
+  coverage-dir:
+    default: 'coverage'
+    required: false
+    description: 'folder, relative to workspace, receiving rust.lcov and fmt.patch'
+  audit:
+    default: 'true'
+    required: false
+    description: "'false' skips cargo audit"
+
+outputs:
+  coverage:
+    value: ${{ inputs.coverage-dir }}/rust.lcov
+    description: lcov report path, repository-relative (<workspace>/<coverage-dir>/rust.lcov), written by the tests step
+  coverage-dir:
+    value: ${{ inputs.coverage-dir }}
+    description: folder of the report and of fmt.patch, repository-relative
+
+runs:
+  using: composite
+  steps:
+    - name: install rust toolchain
+      shell: bash
+      run: |
+        cargo_bin="$HOME/.cargo/bin"
+        export PATH="$cargo_bin:$PATH"
+        echo "$cargo_bin" >> "$GITHUB_PATH"
+        if ! command -v rustup > /dev/null
+        then
+          installer=$(mktemp)
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$installer" https://sh.rustup.rs
+          sh "$installer" -y --profile minimal --default-toolchain none
+          rm -f "$installer"
+        fi
+        rustup toolchain install stable --profile minimal -c rustfmt -c clippy -c llvm-tools-preview
+
+    - name: install cargo tools
+      shell: bash
+      env:
+        AUDIT: ${{ inputs.audit }}
+      run: |
+        command -v cargo-llvm-cov > /dev/null || cargo install cargo-llvm-cov --locked
+        if [ "$AUDIT" = true ]
+        then
+          command -v cargo-audit > /dev/null || cargo install cargo-audit --locked
+        fi
+
+    - name: prepare workspace
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        TEST_FEATURES: ${{ inputs.test-features }}
+        FRONTEND_STUB: ${{ inputs.frontend-stub }}
+        COVERAGE_DIR: ${{ inputs.coverage-dir }}
+      run: |
+        if [ -n "$FRONTEND_STUB" ] && [ ! -f "$FRONTEND_STUB/index.html" ]
+        then
+          mkdir -p "$FRONTEND_STUB"
+          echo '<!doctype html><title>stub</title>' > "$FRONTEND_STUB/index.html"
+        fi
+        mkdir -p "$COVERAGE_DIR"
+        rm -f "$COVERAGE_DIR/fmt.patch"
+        [ -f Cargo.lock ] || cargo generate-lockfile
+        scope="--workspace"
+        if [ -n "$PACKAGES" ]
+        then
+          scope=""
+          for package in $PACKAGES
+          do
+            scope="$scope -p $package"
+          done
+        fi
+        echo "CARGO_SCOPE=$scope" >> "$GITHUB_ENV"
+        [ -z "$TEST_FEATURES" ] || echo "CARGO_TEST_FEATURES=--features $TEST_FEATURES" >> "$GITHUB_ENV"
+
+    - name: format
+      id: fmt
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        COVERAGE_DIR: ${{ inputs.coverage-dir }}
+      run: |
+        if ! cargo fmt --all --check
+        then
+          cargo fmt --all
+          git diff > "$COVERAGE_DIR/fmt.patch"
+          exit 1
+        fi
+
+    - name: clippy
+      id: clippy
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      run: cargo clippy $CARGO_SCOPE --all-targets --all-features -- -D warnings
+
+    - name: tests and coverage
+      id: tests
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        COVERAGE_DIR: ${{ inputs.coverage-dir }}
+      run: cargo llvm-cov $CARGO_SCOPE ${CARGO_TEST_FEATURES:-} --lcov --output-path "$COVERAGE_DIR/rust.lcov"
+
+    - name: clippy extra package
+      id: extra-clippy
+      if: inputs.extra-clippy-package != ''
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        EXTRA_CLIPPY_PACKAGE: ${{ inputs.extra-clippy-package }}
+      run: cargo clippy -p "$EXTRA_CLIPPY_PACKAGE" --all-targets -- -D warnings
+
+    - name: audit
+      id: audit
+      if: inputs.audit == 'true'
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      run: cargo audit
+
+    - name: fail on any check
+      shell: bash
+      env:
+        OUTCOMES: >-
+          fmt=${{ steps.fmt.outcome }}
+          clippy=${{ steps.clippy.outcome }}
+          tests=${{ steps.tests.outcome }}
+          extra-clippy=${{ steps.extra-clippy.outcome }}
+          audit=${{ steps.audit.outcome }}
+      run: |
+        failed=""
+        for outcome in $OUTCOMES
+        do
+          [ "${outcome#*=}" != failure ] || failed="$failed ${outcome%%=*}"
+        done
+        if [ -n "$failed" ]
+        then
+          echo "::error::failed:$failed"
+          exit 1
+        fi
