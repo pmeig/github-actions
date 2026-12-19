@@ -62,7 +62,7 @@ runs:
             name='android'
           fi
           json="$(echo "$json" | jq --arg name "$name" --arg type "$type" --arg file "$pathFile" -rc '.[$name] += [{type: $type, path: $file}]')"
-          modulesJson="$( echo "$modulesJson" | jq --arg module "$name" --arg type "$type" -rc '. += [{"module": $module, "type": $type}]')"
+          modulesJson="$( echo "$modulesJson" | jq --arg module "$name" --arg type "$type" -rc '. += [{"name": $module, "type": $type}]')"
         done
         echo "value=$json" >> $GITHUB_OUTPUT
         echo "modules=$modulesJson" >> $GITHUB_OUTPUT
