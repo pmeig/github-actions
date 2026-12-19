@@ -13,7 +13,7 @@ inputs:
 outputs:
   value:
     value: ${{ steps.get.outputs.value }}
-    description: value found at the key (a string as is, any other JSON compact); empty when the key is absent
+    description: value found at the key (a string as is, any other JSON compact); empty when the key or the package.json is absent
 
 runs:
   using: composite
@@ -25,5 +25,10 @@ runs:
       env:
         KEY: ${{ inputs.key }}
       run: |
+        if [ ! -f package.json ]
+        then
+          echo "value=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         value=$(jq -r --arg key "$KEY" 'getpath($key | split(".")) // empty | if type == "string" then . else tojson end' package.json)
         echo "value=$value" >> "$GITHUB_OUTPUT"

@@ -51,6 +51,43 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: crates
+      id: crates
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        CRATES: ${{ inputs.crates }}
+      run: |
+        source "$GITHUB_ACTION_PATH/../../../sonar/lib.sh"
+        crates=$(items "$CRATES")
+        if [ -z "$crates" ]
+        then
+          crates=$(find . -name Cargo.toml -not -path '*/target/*' -not -path '*/node_modules/*' -exec grep -l '^\[package\]' {} + |
+            sed 's#^\./##; s#/\{0,1\}Cargo\.toml$##; s#^$#.#' | LC_ALL=C sort)
+        fi
+        [ -n "$crates" ] || fail "no crate found in ${{ inputs.workspace }}"
+        { echo 'list<<EOF'; echo "$crates"; echo EOF; } >> "$GITHUB_OUTPUT"
+
+    - name: lcov report
+      id: report
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        REPORT: ${{ inputs.report }}
+      run: |
+        source "$GITHUB_ACTION_PATH/../../../sonar/lib.sh"
+        [ "$REPORT" != none ] || exit 0
+        reports=$(items "$REPORT")
+        if [ -z "$reports" ]
+        then
+          for candidate in coverage/rust.lcov coverage/lcov.info lcov.info target/llvm-cov/lcov.info
+          do
+            if [ -f "$candidate" ]; then reports=$candidate; break; fi
+          done
+        fi
+        [ -n "$reports" ] || fail "no lcov report found in ${{ inputs.workspace }} (input report, 'none' for a module without coverage)"
+        { echo 'list<<EOF'; echo "$reports"; echo EOF; } >> "$GITHUB_OUTPUT"
+
     - name: rust sonar fragment
       id: fragment
       shell: bash
@@ -58,9 +95,38 @@ runs:
         WORKSPACE: ${{ inputs.workspace }}
         NAME: ${{ inputs.name }}
         OUTPUT: ${{ inputs.output }}
-        CRATES: ${{ inputs.crates }}
-        REPORT: ${{ inputs.report }}
+        CRATES: ${{ steps.crates.outputs.list }}
+        REPORTS: ${{ steps.report.outputs.list }}
         EXCLUSIONS: ${{ inputs.exclusions }}
         COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
         CLIPPY: ${{ inputs.clippy }}
-      run: bash "$GITHUB_ACTION_PATH/setup.sh"
+      run: |
+        source "$GITHUB_ACTION_PATH/../../../sonar/lib.sh"
+        fragment_init "$WORKSPACE" rust "$NAME" "$OUTPUT"
+
+        while IFS= read -r crate
+        do
+          c=''
+          [ "$crate" = . ] || c="$crate/"
+          [ -d "$(pre "${c}src")" ] || fail "crate without src folder: $(pre "$crate")"
+          add sonar.sources "$(pre "${c}src")"
+          if [ -d "$(pre "${c}tests")" ]
+          then
+            add sonar.tests "$(pre "${c}tests")"
+            add sonar.test.inclusions "$(pre "${c}tests/**")"
+            add sonar.cpd.exclusions "$(pre "${c}tests/**")"
+          fi
+        done <<< "$CRATES"
+
+        [ ! -f "$(pre Cargo.toml)" ] || add sonar.rust.cargo.manifestPaths "$(pre Cargo.toml)"
+        add sonar.rust.clippy.enabled "$CLIPPY"
+        add_prefixed sonar.exclusions "$EXCLUSIONS"
+        add_prefixed sonar.coverage.exclusions "$COVERAGE_EXCLUSIONS"
+
+        while IFS= read -r report
+        do
+          [ -n "$report" ] || continue
+          [ -f "$(pre "$report")" ] || fail "coverage report missing: $(pre "$report")"
+          carry_lcov sonar.rust.lcov.reportPaths "$(pre "$report")"
+        done <<< "$REPORTS"
+        fragment_write
