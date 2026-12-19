@@ -1,0 +1,65 @@
+name: rust toolchain get
+description: read a value of a TOML file of a rust project (rust-toolchain.toml by default), by a key with dots (table, then key)
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: folder of the rust project, relative to the repository root
+  file:
+    default: 'rust-toolchain.toml'
+    required: false
+    description: TOML file in the workspace (e.g. Cargo.toml)
+  key:
+    default: 'toolchain.channel'
+    required: false
+    description: "table and key separated by dots (e.g. `toolchain.channel`, `workspace.package.rust-version`); the last part is the key, the others the table; no dot in a key"
+
+outputs:
+  value:
+    value: ${{ steps.get.outputs.value }}
+    description: value found at the key (a string without its quotes, an array or any other value as written); empty when the key or the file is absent
+
+runs:
+  using: composite
+  steps:
+    - name: get
+      id: get
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        FILE: ${{ inputs.file }}
+        KEY: ${{ inputs.key }}
+      run: |
+        if [ ! -f "$FILE" ]
+        then
+          echo "value=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        table="${KEY%.*}"
+        key="${KEY##*.}"
+        [ "$table" != "$KEY" ] || table=''
+        value=$(tr -d '\r' < "$FILE" | awk -v table="$table" -v key="$key" '
+          /^[[:space:]]*\[/ {
+            header = $0
+            gsub(/^[[:space:]]*\[+|\][[:space:]]*(#.*)?$|\]+[[:space:]]*(#.*)?$/, "", header)
+            gsub(/[[:space:]]/, "", header)
+            current = header
+            next
+          }
+          current == table {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            if (index(line, key) == 1) {
+              rest = substr(line, length(key) + 1)
+              if (rest ~ /^[[:space:]]*=/) {
+                sub(/^[[:space:]]*=[[:space:]]*/, "", rest)
+                if (rest ~ /^"/) { sub(/^"/, "", rest); sub(/".*$/, "", rest) }
+                else if (rest ~ /^\047/) { sub(/^\047/, "", rest); sub(/\047.*$/, "", rest) }
+                else { sub(/[[:space:]]*#.*$/, "", rest); sub(/[[:space:]]+$/, "", rest) }
+                print rest
+                exit
+              }
+            }
+          }')
+        echo "value=$value" >> "$GITHUB_OUTPUT"

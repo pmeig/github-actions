@@ -3,8 +3,8 @@ description: prepare setup to node
 
 inputs:
   version:
-    default: '24'
-    description: version node do you want to setup
+    default: ''
+    description: "version node do you want to setup, default the engines.node of the package.json of the workspace (actions/node/version/get), else 24"
     required: false
   branch:
     required: false
@@ -50,6 +50,12 @@ runs:
       id: manager
       with:
         workspace: ${{ inputs.workspace }}
+    - uses: pmeig/github-actions/actions/node/version/get@main
+      id: engines
+      if: ${{ inputs.version == '' }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        key: engines.node
     # the package manager must be installed before setup-node: with the input `cache`, `cache: <manager>` runs it
     # (`pnpm store path`, `yarn cache dir`) to find the cache directory
     # the self-installer of pnpm/action-setup runs `npm`: the one bundled with some self-hosted runners
@@ -58,7 +64,7 @@ runs:
       if: ${{ steps.manager.outputs.value == 'pnpm' }}
       uses: actions/setup-node@v6
       with:
-        node-version: ${{ inputs.version }}
+        node-version: ${{ inputs.version || steps.engines.outputs.value || '24' }}
         package-manager-cache: false
     # pnpm project: a working unzip first in the PATH of the following steps (runner/unzip: the unzip of the
     # self-hosted runners is a tar wrapper without -q), so the jobs do not need their own unzip step
@@ -86,7 +92,7 @@ runs:
     - uses: actions/setup-node@v6
       id: setup-node-version
       with:
-        node-version: ${{ inputs.version }}
+        node-version: ${{ inputs.version || steps.engines.outputs.value || '24' }}
         package-manager-cache: false
         cache: ${{ inputs.cache == 'true' && steps.manager.outputs.lockfile != '' && steps.manager.outputs.value || '' }}
         cache-dependency-path: ${{ inputs.cache == 'true' && steps.manager.outputs.lockfile || '' }}
@@ -120,7 +126,7 @@ runs:
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' }}
       shell: bash
       env:
-        PREFIX: node-modules|${{ runner.os }}|${{ runner.arch }}|${{ steps.manager.outputs.value }}|node-${{ inputs.version }}|${{ inputs.workspace }}|
+        PREFIX: node-modules|${{ runner.os }}|${{ runner.arch }}|${{ steps.manager.outputs.value }}|node-${{ inputs.version || steps.engines.outputs.value || '24' }}|${{ inputs.workspace }}|
         HASH: ${{ hashFiles(steps.manager.outputs.lockfile) }}
       run: |
         echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"

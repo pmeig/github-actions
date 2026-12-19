@@ -1,0 +1,79 @@
+name: rust setup
+description: >
+  install rustup when missing and the rust toolchain, then put cargo in the PATH of the following steps. The toolchain and its components
+  are read from the rust-toolchain.toml of the workspace (actions/rust/toolchain/get); the inputs version and components override and complete them
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'folder of the cargo workspace (rust-toolchain.toml), relative to the repository root'
+  version:
+    default: ''
+    required: false
+    description: "toolchain (stable, beta, nightly, 1.90.0...), default the channel of <workspace>/rust-toolchain.toml, else stable"
+  components:
+    default: ''
+    required: false
+    description: "components added to those of rust-toolchain.toml, space or comma separated (e.g. llvm-tools-preview)"
+  profile:
+    default: 'minimal'
+    required: false
+    description: 'rustup profile'
+
+outputs:
+  version:
+    value: ${{ steps.toolchain.outputs.version }}
+    description: toolchain installed
+
+runs:
+  using: composite
+  steps:
+    - name: toolchain channel
+      id: channel
+      if: ${{ inputs.version == '' }}
+      uses: pmeig/github-actions/actions/rust/toolchain/get@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        key: toolchain.channel
+    - name: toolchain components
+      id: components
+      uses: pmeig/github-actions/actions/rust/toolchain/get@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        key: toolchain.components
+
+    - name: rustup
+      shell: bash
+      run: |
+        cargo_bin="$HOME/.cargo/bin"
+        export PATH="$cargo_bin:$PATH"
+        echo "$cargo_bin" >> "$GITHUB_PATH"
+        if ! command -v rustup > /dev/null
+        then
+          installer=$(mktemp)
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$installer" https://sh.rustup.rs
+          sh "$installer" -y --profile minimal --default-toolchain none
+          rm -f "$installer"
+        fi
+
+    - name: toolchain
+      id: toolchain
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version || steps.channel.outputs.value || 'stable' }}
+        COMPONENTS: ${{ steps.components.outputs.value }} ${{ inputs.components }}
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        export PATH="$HOME/.cargo/bin:$PATH"
+        # the components of the TOML file come as an array ('["rustfmt", "clippy"]')
+        components=$(echo "$COMPONENTS" | tr -d '[]"' | tr ',' ' ')
+        args=()
+        for component in $components
+        do
+          args+=(-c "$component")
+        done
+        rustup toolchain install "$VERSION" --profile "$PROFILE" "${args[@]}"
+        rustup default "$VERSION"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        cargo --version
