@@ -12,12 +12,15 @@ outputs:
     value: ${{ steps.modules.outputs.value }}${{ inputs.modules }}
   types:
     value: ${{ steps.type.outputs.value }}
+  json:
+    value: ${{ steps.type.outputs.modules }}
 
 runs:
   using: composite
   steps:
     - name: retrieve modules
       if: ${{ inputs.modules == '' }}
+      shell: bash
       id: modules
       run: |
         for pathFile in $(find . -depth 2 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 2 -o -name 'package.json' -depth 2 -o -name 'Cargo.toml' -depth 2)
@@ -28,8 +31,10 @@ runs:
         echo "value=$modules" >> $GITHUB_OUTPUT
     - name: type
       id: type
+      shell: bash
       run: |
         json='{}'
+        modulesJson='[]'
         for module in ${{ steps.modules.outputs.value }}${{ inputs.modules }}
         do
           type=''
@@ -57,5 +62,7 @@ runs:
             name='android'
           fi
           json="$(echo "$json" | jq --arg name "$name" --arg type "$type" --arg file "$pathFile" -rc '.[$name] += [{type: $type, path: $file}]')"
+          modulesJson="$( echo "$modulesJson" | jq --arg module "$name" --arg type "$type" -rc '. += [{"module": $module, "type": $type}]')"
         done
         echo "value=$json" >> $GITHUB_OUTPUT
+        echo "modules=$modulesJson" >> $GITHUB_OUTPUT
