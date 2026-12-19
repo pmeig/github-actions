@@ -16,8 +16,12 @@ inputs:
     description: "'true' caches the local Maven repository in GitHub Actions caches, under a key made of the runner OS and architecture and the content of the pom.xml files; pull requests only restore it, other events keep one per ref (needs the permission `actions: write` to delete the older ones)."
   java:
     required: false
-    default: '26'
-    description: java version
+    default: ''
+    description: "java version, default the version of the project (toolchainVersion of gradle/gradle-daemon-jvm.properties, or java.version of the pom.xml; actions/java/version/get), else 26"
+  workspace:
+    required: false
+    default: '.'
+    description: "folder of the gradle or maven project, read for the java version when the input java is empty"
   artifactory-user:
     required: false
     default: ''
@@ -37,7 +41,28 @@ runs:
     - name: Set up JDK
       uses: actions/setup-java@v5
       with:
-        java-version: ${{ inputs.java }}
+        java-version: ${{ inputs.java || '26' }}
+        distribution: 'temurin'
+        cache: ${{ inputs.cache == 'true' && 'maven' || '' }}
+    # the stable JDK above runs Maven when the files tell nothing; the version of the project replaces it when it differs
+    - name: java version of the project
+      id: toolchain
+      if: ${{ inputs.java == '' }}
+      uses: pmeig/github-actions/actions/java/version/get@main
+      with:
+        workspace: ${{ inputs.workspace }}
+    - name: java version asked by maven
+      id: maven
+      if: ${{ inputs.java == '' && steps.toolchain.outputs.value == '' }}
+      uses: pmeig/github-actions/actions/java/version/get@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        evaluate: 'true'
+    - name: Set up JDK of the project
+      if: ${{ (steps.toolchain.outputs.value || steps.maven.outputs.value) != '' && (steps.toolchain.outputs.value || steps.maven.outputs.value) != '26' }}
+      uses: actions/setup-java@v5
+      with:
+        java-version: ${{ steps.toolchain.outputs.value || steps.maven.outputs.value }}
         distribution: 'temurin'
         cache: ${{ inputs.cache == 'true' && 'maven' || '' }}
     - name: add configuration maven to create server to deploy
