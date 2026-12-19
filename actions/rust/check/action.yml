@@ -1,8 +1,8 @@
 name: rust check
 description: >
-  install the rust toolchain and run every check of a cargo workspace as separate steps (format, clippy, tests with lcov coverage,
+  run every check of a cargo workspace as separate steps (format, clippy, tests with lcov coverage,
   optional second clippy, audit); every check runs, the action fails at the end. On a format error,
-  <coverage-dir>/fmt.patch holds the fix. The lcov report feeds actions/rust/sonar/setup
+  <coverage-dir>/fmt.patch holds the fix. The lcov report feeds actions/rust/sonar/setup. The toolchain must be installed before (actions/rust/setup, with the components llvm-tools-preview, rustfmt and clippy; cargo in the PATH)
 
 inputs:
   workspace:
@@ -45,21 +45,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: install rust toolchain
-      shell: bash
-      run: |
-        cargo_bin="$HOME/.cargo/bin"
-        export PATH="$cargo_bin:$PATH"
-        echo "$cargo_bin" >> "$GITHUB_PATH"
-        if ! command -v rustup > /dev/null
-        then
-          installer=$(mktemp)
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$installer" https://sh.rustup.rs
-          sh "$installer" -y --profile minimal --default-toolchain none
-          rm -f "$installer"
-        fi
-        rustup toolchain install stable --profile minimal -c rustfmt -c clippy -c llvm-tools-preview
-
     - name: install cargo tools
       shell: bash
       env:

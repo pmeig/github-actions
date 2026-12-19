@@ -1,0 +1,111 @@
+name: java version get
+description: >
+  read the java version of a project, Gradle or Maven: toolchainVersion of gradle/gradle-daemon-jvm.properties, else the first of the
+  properties java.version, maven.compiler.release, maven.release, maven.compiler.source of the pom.xml. With the inputs file and key,
+  read that one value of a .properties file (key = property name) or of a pom.xml (key = property tag)
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: folder of the project (gradle build or pom.xml), relative to the repository root
+  file:
+    default: ''
+    required: false
+    description: "file in the workspace to read instead of the automatic search (e.g. gradle.properties, pom.xml)"
+  key:
+    default: ''
+    required: false
+    description: "property to read in file (with file); default the automatic search"
+  evaluate:
+    default: 'false'
+    required: false
+    description: "'true': no file search, ask Maven instead (maven/read of maven.compiler.release then maven.compiler.source; parent pom and placeholders resolved; needs mvn)"
+
+outputs:
+  value:
+    value: ${{ steps.result.outputs.value }}
+    description: java version found; empty when none (a value with a placeholder like ${java.version} is ignored)
+
+runs:
+  using: composite
+  steps:
+    - name: gradle or properties file
+      id: gradle
+      if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'gradle/gradle-daemon-jvm.properties') != '' }}
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        FILE: ${{ inputs.file || 'gradle/gradle-daemon-jvm.properties' }}
+        KEY: ${{ inputs.key || 'toolchainVersion' }}
+      run: |
+        # no match is not an error (bash -e -o pipefail)
+        value=$(tr -d '\r' < "$FILE" | awk -v key="$KEY" '
+          { line = $0; sub(/^[[:space:]]+/, "", line) }
+          line ~ /^[#!]/ { next }
+          index(line, key) == 1 {
+            rest = substr(line, length(key) + 1)
+            if (rest ~ /^[[:space:]]*[=:]/) {
+              sub(/^[[:space:]]*[=:][[:space:]]*/, "", rest)
+              sub(/[[:space:]]+$/, "", rest)
+              print rest
+              exit
+            }
+          }' || true)
+        [[ "$value" != *'${'* ]] || value=''
+        echo "value=$value" >> "$GITHUB_OUTPUT"
+    - name: pom.xml
+      id: pom
+      if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'pom.xml') != '' }}
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      env:
+        FILE: ${{ inputs.file || 'pom.xml' }}
+        KEY: ${{ inputs.key }}
+      run: |
+        tag() { # <name>
+          tr -d '\r\n' < "$FILE" | sed -nE "s#.*<$1>[[:space:]]*([^<[:space:]]*)[[:space:]]*</$1>.*#\1#p" | head -1 || true
+        }
+        value=''
+        for name in ${KEY:-java.version maven.compiler.release maven.release maven.compiler.source}
+        do
+          candidate=$(tag "$name")
+          if [ -n "$candidate" ] && [[ "$candidate" != *'${'* ]]
+          then
+            value=$candidate
+            break
+          fi
+        done
+        echo "value=$value" >> "$GITHUB_OUTPUT"
+    - name: maven.compiler.release
+      id: release
+      if: ${{ inputs.evaluate == 'true' && hashFiles(inputs.file) != '' }}
+      uses: pmeig/github-actions/actions/java/maven/read@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        expression: maven.compiler.release
+    - name: maven.compiler.source
+      id: source
+      if: ${{ inputs.evaluate == 'true' && hashFiles(inputs.file) != '' && steps.release.outputs.value == '' }}
+      uses: pmeig/github-actions/actions/java/maven/read@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        expression: maven.compiler.source
+    - name: result
+      id: result
+      shell: bash
+      env:
+        GRADLE: ${{ steps.gradle.outputs.value }}
+        POM: ${{ steps.pom.outputs.value }}
+        RELEASE: ${{ steps.release.outputs.value }}
+        SOURCE: ${{ steps.source.outputs.value }}
+      run: |
+        for candidate in "$GRADLE" "$POM" "$RELEASE" "$SOURCE"
+        do
+          if [[ "$candidate" =~ ^[0-9]+(\.[0-9]+)*$ ]]
+          then
+            echo "value=$candidate" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
+        echo "value=" >> "$GITHUB_OUTPUT"
