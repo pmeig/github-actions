@@ -1,0 +1,97 @@
+name: sonar download fragments
+description: >
+  download the sonar fragments of the modules: for each expected module the artifact <prefix><module>-<hash> of this run,
+  else the newest one of a successful run of the main branch (permission actions: read). Fails when a module has none.
+  Run it before actions/sonar/scan
+
+inputs:
+  expect:
+    required: true
+    description: 'expected modules, comma or newline separated: the artifact name without the prefix and the hash (e.g. windows-angular for sonar-windows-angular-<hash>)'
+  prefix:
+    default: 'sonar-'
+    required: false
+    description: 'artifact name prefix'
+  fragments:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragments, one folder per artifact'
+  branch:
+    default: ''
+    required: false
+    description: 'branch whose runs are trusted for a module absent from this run, default the default branch of the repository'
+
+outputs:
+  restored:
+    value: ${{ steps.previous.outputs.restored }}
+    description: 'modules taken from a previous run (not from this one), comma separated'
+
+runs:
+  using: composite
+  steps:
+    - name: fragments of this run
+      uses: actions/download-artifact@v8
+      with:
+        pattern: ${{ inputs.prefix }}*
+        path: ${{ inputs.fragments }}
+    - name: modules without fragment in this run
+      id: missing
+      shell: bash
+      env:
+        EXPECT: ${{ inputs.expect }}
+        PREFIX: ${{ inputs.prefix }}
+        FRAGMENTS: ${{ inputs.fragments }}
+      run: |
+        missing=''
+        for module in $(printf '%s\n' "$EXPECT" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d')
+        do
+          [[ "$module" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error title=sonar::invalid module: '$module'"; exit 1; }
+          compgen -G "$FRAGMENTS/$PREFIX$module-*" > /dev/null || missing+="$module,"
+        done
+        echo "modules=${missing%,}" >> "$GITHUB_OUTPUT"
+    - name: fragments of the latest successful run of the branch
+      id: previous
+      if: ${{ steps.missing.outputs.modules != '' }}
+      shell: bash
+      env:
+        MODULES: ${{ steps.missing.outputs.modules }}
+        PREFIX: ${{ inputs.prefix }}
+        FRAGMENTS: ${{ inputs.fragments }}
+        BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # newest artifact <base>-<hash> of a successful run of BRANCH (never of a fork), as "<run> <name>"
+        find_artifact() {
+          local page out run name
+          for page in $(seq 1 10)
+          do
+            out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=$page" --jq '(.artifacts | length),
+              (.artifacts | sort_by(.created_at) | reverse | .[]
+                | select((.expired | not) and (.name | startswith(env.BASE + "-")) and .workflow_run.head_branch == env.BRANCH
+                    and .workflow_run.head_repository_id == .workflow_run.repository_id)
+                | [.workflow_run.id, .name] | @tsv)' | tr -d '\r')
+            while IFS=$'\t' read -r run name
+            do
+              [ -n "$run" ] || continue
+              if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .conclusion | tr -d '\r')" = success ]
+              then
+                printf '%s %s\n' "$run" "$name"
+                return 0
+              fi
+            done < <(tail -n +2 <<< "$out")
+            [ "$(head -n 1 <<< "$out")" -ge 100 ] || return 0
+          done
+        }
+        for module in ${MODULES//,/ }
+        do
+          export BASE="$PREFIX$module"
+          found=$(find_artifact)
+          if [ -z "$found" ]
+          then
+            echo "::error title=sonar::no fragment $BASE-<hash>: neither in this run nor in a successful run of $BRANCH (absent or expired)"
+            exit 1
+          fi
+          gh run download "${found%% *}" --name "${found#* }" --dir "$FRAGMENTS/${found#* }"
+          echo "sonar fragment $module: ${found#* } (run ${found%% *})"
+        done
+        echo "restored=$MODULES" >> "$GITHUB_OUTPUT"
