@@ -1,0 +1,109 @@
+name: playwright test
+description: >
+  run the Playwright tests of an e2e project in a throwaway container of the image of playwright/setup: the sources are
+  copied in (not mounted: the runner may itself be a container sharing the Docker socket of its host), an optional build
+  script runs first (none when the app is already built), then npm ci, typecheck and `playwright test` of the project, then the JUnit report is read (tests
+  really ran, none failed or skipped). test-results and playwright-report are copied back even after a failure, and the
+  container is removed (label of docker/cleanup). No retry: a failed test is red
+
+inputs:
+  image:
+    required: true
+    description: image of playwright/setup
+  working-directory:
+    required: true
+    description: folder of the e2e project (playwright.config.ts, package.json with a typecheck script), relative to the workspace
+  copy:
+    required: true
+    description: folders copied in the container (node_modules, coverage, .angular and the reports excluded; a build of the app served by the e2e, e.g. a downloaded dist, is copied), separated by comma, space or newline; the e2e project and what it serves
+  build:
+    required: false
+    default: ''
+    description: bash script run in the container at the root of the copy before the tests (build of the app served by the e2e), empty = none
+  env:
+    required: false
+    default: ''
+    description: variables given to the tests, one KEY=VALUE per line (ports, workers...); CI=true and the proxies of the runner are always given
+
+outputs:
+  report:
+    value: ${{ steps.run.outputs.report }}
+    description: path of the JUnit report copied back
+
+runs:
+  using: composite
+  steps:
+    - name: start the container
+      id: container
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        ENVIRONMENT: ${{ inputs.env }}
+      run: |
+        set -euo pipefail
+        name="playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
+        args=()
+        while IFS= read -r line
+        do
+          [ -n "$line" ] && args+=(-e "$line")
+        done <<< "$ENVIRONMENT"
+        # the label of the job: docker/cleanup removes the container even when this action was killed
+        docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" --ipc=host \
+          -e CI=true -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "${args[@]}" "$IMAGE" sleep 3600 > /dev/null
+        echo "name=$name" >> "$GITHUB_OUTPUT"
+    - name: copy the sources
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        COPY: ${{ inputs.copy }}
+      run: |
+        set -euo pipefail
+        read -ra folders <<< "$(printf '%s\n' "$COPY" | tr ',' ' ' | tr '\n' ' ')"
+        tar -c --exclude=node_modules --exclude=coverage --exclude=.angular --exclude=test-results --exclude=playwright-report \
+          "${folders[@]}" | docker exec -i "$NAME" sh -c 'mkdir -p /repo && tar -x -C /repo'
+    - name: run the tests
+      id: run
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        WD: ${{ inputs.working-directory }}
+        BUILD: ${{ inputs.build }}
+      run: |
+        status=0
+        docker exec -i -w /repo -e WD -e BUILD "$NAME" bash -s <<'SCRIPT' || status=$?
+        set -euo pipefail
+        [ -z "$BUILD" ] || bash -c "$BUILD"
+        cd "$WD"
+        npm ci --no-audit --no-fund
+        npm run typecheck
+        rm -rf test-results playwright-report
+        npx playwright test
+        head_line=$(grep -m1 '<testsuites' test-results/junit.xml)
+        count() { sed -n "s/.* $1=\"\([0-9]*\)\".*/\1/p" <<< "$head_line"; }
+        echo "e2e: $(count tests) tests, $(count failures) failures, $(count errors) errors, $(count skipped) skipped"
+        [ "$(count tests)" -gt 0 ] && [ "$(count failures)" = 0 ] && [ "$(count errors)" = 0 ] && [ "$(count skipped)" = 0 ]
+        SCRIPT
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+        echo "report=$WD/test-results/junit.xml" >> "$GITHUB_OUTPUT"
+    - name: copy the reports back
+      if: ${{ always() && steps.container.outputs.name != '' }}
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        WD: ${{ inputs.working-directory }}
+      run: |
+        rm -rf "$WD/test-results" "$WD/playwright-report"
+        docker cp "$NAME:/repo/$WD/test-results" "$WD/test-results" > /dev/null 2>&1 || true
+        docker cp "$NAME:/repo/$WD/playwright-report" "$WD/playwright-report" > /dev/null 2>&1 || true
+    - name: remove the container
+      if: ${{ always() && steps.container.outputs.name != '' }}
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+      run: docker rm -f "$NAME" > /dev/null 2>&1 || true
+    - name: result of the tests
+      shell: bash
+      env:
+        STATUS: ${{ steps.run.outputs.status }}
+      run: |
+        [ "$STATUS" = 0 ] || { echo "::error title=playwright::the e2e tests failed (exit $STATUS)"; exit 1; }

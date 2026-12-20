@@ -1,0 +1,43 @@
+name: setup playwright
+description: >
+  build the Docker image of the Playwright tests: the official Playwright image of the version locked in a package-lock.json
+  (browsers and their libraries) with a Node of the CI in front of the image's own. The image is cached by the Docker host.
+  Use playwright/test after it. The job must run on a runner with Docker
+
+inputs:
+  lock:
+    required: true
+    description: package-lock.json of the e2e project, relative to the workspace (the version of @playwright/test is read in it)
+  node-version:
+    required: false
+    default: '26'
+    description: major version of Node put in the image
+
+outputs:
+  image:
+    value: ${{ steps.image.outputs.image }}
+    description: tag of the image, to give to playwright/test
+  version:
+    value: ${{ steps.image.outputs.version }}
+    description: version of Playwright of the lock file
+
+runs:
+  using: composite
+  steps:
+    - name: build the image
+      id: image
+      shell: bash
+      env:
+        LOCK: ${{ inputs.lock }}
+        NODE: ${{ inputs.node-version }}
+      run: |
+        set -euo pipefail
+        [[ "$NODE" =~ ^[0-9]+$ ]] || { echo "::error title=playwright::invalid node-version: '$NODE'"; exit 1; }
+        version=$(grep -A1 '"node_modules/@playwright/test": {' "$LOCK" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p')
+        [ -n "$version" ] || { echo "::error title=playwright::@playwright/test not found in $LOCK"; exit 1; }
+        image="playwright-e2e:$version-node$NODE"
+        # the Dockerfile is next to this manifest, the folder is the (tiny) build context
+        docker build -q -t "$image" -f "$GITHUB_ACTION_PATH/Dockerfile" --build-arg PLAYWRIGHT_VERSION="$version" --build-arg NODE_VERSION="$NODE" "$GITHUB_ACTION_PATH" > /dev/null
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "playwright $version, node $NODE: $image"
