@@ -119,6 +119,7 @@ runs:
           while [ "$parent" != "." ] && [ "$parent" != "/" ] && [ "$parent" != "$GITHUB_WORKSPACE" ] \
             && [ ! -f "$parent/package.json" ] && [ ! -f "$parent/pom.xml" ] \
             && [ ! -f "$parent/settings.gradle.kts" ] && [ ! -f "$parent/settings.gradle" ]
+            && [ ! -f "$parent/Cargo.toml" ]
           do
             parent=$(dirname $parent)
           done

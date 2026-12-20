@@ -1,9 +1,8 @@
 name: playwright test
 description: >
   run the Playwright tests of an e2e project in a throwaway container of the image of playwright/setup: the sources are
-  copied in (not mounted: the runner may itself be a container sharing the Docker socket of its host), an optional build
-  script runs first (none when the app is already built), then npm ci, typecheck and `playwright test` of the project, then the JUnit report is read (tests
-  really ran, none failed or skipped). test-results and playwright-report are copied back even after a failure, and the
+  copied in (not mounted: the runner may itself be a container sharing the Docker socket of its host), then npm ci,
+  typecheck and `playwright test` of the project, then the JUnit report is read (tests really ran, none failed or skipped). The app served by the e2e is built before (a dist in `copy`). test-results and playwright-report are copied back even after a failure, and the
   container is removed (label of docker/cleanup). No retry: a failed test is red
 
 inputs:
@@ -16,10 +15,6 @@ inputs:
   copy:
     required: true
     description: folders copied in the container (node_modules, coverage, .angular and the reports excluded; a build of the app served by the e2e, e.g. a downloaded dist, is copied), separated by comma, space or newline; the e2e project and what it serves
-  build:
-    required: false
-    default: ''
-    description: bash script run in the container at the root of the copy before the tests (build of the app served by the e2e), empty = none
   env:
     required: false
     default: ''
@@ -67,12 +62,10 @@ runs:
       env:
         NAME: ${{ steps.container.outputs.name }}
         WD: ${{ inputs.working-directory }}
-        BUILD: ${{ inputs.build }}
       run: |
         status=0
-        docker exec -i -w /repo -e WD -e BUILD "$NAME" bash -s <<'SCRIPT' || status=$?
+        docker exec -i -w /repo -e WD "$NAME" bash -s <<'SCRIPT' || status=$?
         set -euo pipefail
-        [ -z "$BUILD" ] || bash -c "$BUILD"
         cd "$WD"
         npm ci --no-audit --no-fund
         npm run typecheck
