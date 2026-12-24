@@ -1,0 +1,73 @@
+name: rust windows package
+description: >
+  make a .msix with makemsix in a throwaway container of the image of rust/windows/setup: the layout (manifest, assets) and the
+  programs of rust/windows/build are packed, then the package is unpacked, which checks the manifest against its schema and the
+  files against the block map, and each program must be identical to the packed one. The container is removed (label of docker/cleanup)
+
+inputs:
+  image:
+    required: true
+    description: msix-image of rust/windows/setup
+  layout:
+    required: true
+    description: folder of the package content (AppxManifest.xml, assets), relative to the repository root
+  binaries:
+    required: true
+    description: folder of the programs (output of rust/windows/build), added to the layout
+  output:
+    required: true
+    description: path of the .msix made, relative to the repository root
+
+runs:
+  using: composite
+  steps:
+    - name: start the container
+      id: container
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        name="rust-msix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
+        docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" "$IMAGE" sleep 1800 > /dev/null
+        echo "name=$name" >> "$GITHUB_OUTPUT"
+    - name: pack
+      id: run
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        LAYOUT: ${{ inputs.layout }}
+        BINARIES: ${{ inputs.binaries }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        docker exec "$NAME" mkdir -p /layout /msix
+        tar -c -C "$LAYOUT" . | docker exec -i "$NAME" tar -x -C /layout
+        tar -c -C "$BINARIES" . | docker exec -i "$NAME" tar -x -C /layout
+        status=0
+        docker exec -i "$NAME" bash -s <<'SCRIPT' || status=$?
+        set -euo pipefail
+        export LD_LIBRARY_PATH=/opt/msix/.vs/lib
+        /opt/msix/.vs/bin/makemsix pack -d /layout -p /msix/package.msix
+        /opt/msix/.vs/bin/makemsix unpack -p /msix/package.msix -d /tmp/unpacked -ss
+        for exe in /layout/*.exe; do cmp "$exe" "/tmp/unpacked/$(basename "$exe")"; done
+        SCRIPT
+        if [ "$status" = 0 ]
+        then
+          mkdir -p "$(dirname "$OUTPUT")"
+          docker cp "$NAME:/msix/package.msix" "$OUTPUT" > /dev/null
+          echo "msix: $(wc -c < "$OUTPUT") bytes ($OUTPUT)"
+        fi
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+    - name: remove the container
+      if: ${{ always() && steps.container.outputs.name != '' }}
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+      run: docker rm -f "$NAME" > /dev/null 2>&1 || true
+    - name: result of the package
+      shell: bash
+      env:
+        STATUS: ${{ steps.run.outputs.status }}
+      run: |
+        [ "$STATUS" = 0 ] || { echo "::error title=rust windows::the .msix could not be made (exit $STATUS)"; exit 1; }

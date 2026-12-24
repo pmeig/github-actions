@@ -1,0 +1,74 @@
+name: download latest artifact by name
+description: 'download the most recent non-expired artifact with this exact name, across workflow runs; never fails when absent'
+inputs:
+  name:
+    required: true
+    description: 'exact artifact name, or several candidate names (one per line, first match wins)'
+  path:
+    required: false
+    default: '.'
+    description: 'download directory'
+  token:
+    required: false
+    default: ${{ github.token }}
+    description: 'github token'
+  repo:
+    required: false
+    default: ${{ github.repository }}
+    description: 'repository owner/name'
+
+outputs:
+  found:
+    description: "'true' when an artifact was found and downloaded, else 'false'"
+    value: ${{ steps.find.outputs.found }}
+  run-id:
+    description: 'id of the workflow run that produced the artifact'
+    value: ${{ steps.find.outputs.run-id }}
+  head-sha:
+    description: 'head sha of that workflow run'
+    value: ${{ steps.find.outputs.head-sha }}
+  name:
+    description: 'artifact name actually matched'
+    value: ${{ steps.find.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - name: find
+      id: find
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        NAMES: ${{ inputs.name }}
+        REPO: ${{ inputs.repo }}
+      run: |
+        found=false
+        while IFS= read -r name
+        do
+          [ -z "$name" ] && continue
+          artifact=$(gh api "repos/$REPO/actions/artifacts?name=$name&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last // empty | {run: .workflow_run.id, sha: .workflow_run.head_sha}')
+          if [ -n "$artifact" ]
+          then
+            found=true
+            echo "run-id=$(echo "$artifact" | jq -r '.run')" >> "$GITHUB_OUTPUT"
+            echo "head-sha=$(echo "$artifact" | jq -r '.sha')" >> "$GITHUB_OUTPUT"
+            echo "name=$name" >> "$GITHUB_OUTPUT"
+            echo "artifact $name found in run $(echo "$artifact" | jq -r '.run')"
+            break
+          fi
+        done <<< "$NAMES"
+        echo "found=$found" >> "$GITHUB_OUTPUT"
+        if [ "$found" != true ]
+        then
+          echo "no non-expired artifact among: $NAMES"
+        fi
+    - name: download
+      if: ${{ steps.find.outputs.found == 'true' }}
+      uses: actions/download-artifact@v7
+      with:
+        name: ${{ steps.find.outputs.name }}
+        run-id: ${{ steps.find.outputs.run-id }}
+        github-token: ${{ inputs.token }}
+        repository: ${{ inputs.repo }}
+        path: ${{ inputs.path }}

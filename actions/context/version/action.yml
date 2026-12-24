@@ -77,9 +77,22 @@ runs:
           version=$(sed -nE 's/^\s*(versionName|version)\s*=\s*"([^"]+)".*/\2/p' app/build.gradle.kts | head -1)
         fi
         echo "value=$version" >> $GITHUB_OUTPUT
+    # Rust: version of [package] or [workspace.package] of Cargo.toml (the first one of the file)
+    - name: get version in cargo
+      id: cargo
+      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.value == '' }}
+      shell: bash
+      working-directory: ${{ inputs.workspace }}
+      run: |
+        version=''
+        if [ -f Cargo.toml ]
+        then
+          version=$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -1)
+        fi
+        echo "value=$version" >> $GITHUB_OUTPUT
     - name: get version in package
       id: node
-      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.value == '' }}
+      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.value == '' && steps.cargo.outputs.value == '' }}
       shell: bash
       working-directory: ${{ inputs.workspace }}
       run: |
@@ -94,7 +107,7 @@ runs:
       id: fragment
       shell: bash
       run: |
-        version='${{ steps.tag.outputs.version }}${{ steps.node.outputs.version }}${{ steps.pom.outputs.value }}${{ steps.gradle.outputs.value }}${{ steps.version.outputs.version }}'
+        version='${{ steps.tag.outputs.version }}${{ steps.node.outputs.version }}${{ steps.pom.outputs.value }}${{ steps.gradle.outputs.value }}${{ steps.cargo.outputs.value }}${{ steps.version.outputs.version }}'
         if [ -n "$version" ]
         then
           version=${version/-/@}
