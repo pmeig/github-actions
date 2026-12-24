@@ -16,10 +16,6 @@ inputs:
     required: false
     default: ${{ github.repository }}
     description: 'repository owner/name'
-  strip:
-    required: false
-    default: ''
-    description: 'suffix removed from the matched name to build the stripped output (e.g. -SNAPSHOT)'
 
 outputs:
   found:
@@ -34,9 +30,6 @@ outputs:
   name:
     description: 'artifact name actually matched'
     value: ${{ steps.find.outputs.name }}
-  stripped:
-    description: 'matched name without the strip suffix'
-    value: ${{ steps.find.outputs.stripped }}
 
 runs:
   using: composite
@@ -48,7 +41,6 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         NAMES: ${{ inputs.name }}
         REPO: ${{ inputs.repo }}
-        STRIP: ${{ inputs.strip }}
       run: |
         found=false
         while IFS= read -r name
@@ -62,7 +54,6 @@ runs:
             echo "run-id=$(echo "$artifact" | jq -r '.run')" >> "$GITHUB_OUTPUT"
             echo "head-sha=$(echo "$artifact" | jq -r '.sha')" >> "$GITHUB_OUTPUT"
             echo "name=$name" >> "$GITHUB_OUTPUT"
-            echo "stripped=${name%"$STRIP"}" >> "$GITHUB_OUTPUT"
             echo "artifact $name found in run $(echo "$artifact" | jq -r '.run')"
             break
           fi
