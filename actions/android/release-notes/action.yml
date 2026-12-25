@@ -45,10 +45,10 @@ runs:
       uses: pmeig/github-actions/actions/github/diff@main
       with:
         includes: ${{ steps.filter.outputs.single }}
-    - name: release notes
+    - name: check the files
+      id: files
       uses: pmeig/github-actions/actions/shell@main
       env:
-        APP_FILES: ${{ steps.diff.outputs.files }}
         DIRECTORY: ${{ inputs.directory }}
         LOCALES: ${{ inputs.locales }}
         PREFIX: ${{ inputs.prefix }}
@@ -79,11 +79,42 @@ runs:
             fi
             [ "$length" -eq 0 ] || filled=$((filled + 1))
           done
-          [ "$errors" -gt 0 ] || [ "$filled" -eq 0 ] || [ "$filled" -eq "$total" ] || { gh_error "write the release notes in every language ($LOCALES) or in none"; errors=$((errors + 1)); }
+          gh_output errors "$errors"
+          gh_output filled "$filled"
+          gh_output total "$total"
+    - name: all languages or none
+      id: languages
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        ERRORS: ${{ steps.files.outputs.errors }}
+        FILLED: ${{ steps.files.outputs.filled }}
+        TOTAL: ${{ steps.files.outputs.total }}
+        LOCALES: ${{ inputs.locales }}
+      with:
+        run: |
+          errors=$ERRORS
+          if [ "$errors" -eq 0 ] && [ "$FILLED" -ne 0 ] && [ "$FILLED" -ne "$TOTAL" ]
+          then
+            gh_error "write the release notes in every language ($LOCALES) or in none"
+            errors=$((errors + 1))
+          fi
+          gh_output errors "$errors"
+    - name: notes required when the app changes
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        ERRORS: ${{ steps.languages.outputs.errors }}
+        FILLED: ${{ steps.files.outputs.filled }}
+        TOTAL: ${{ steps.files.outputs.total }}
+        APP_FILES: ${{ steps.diff.outputs.files }}
+        DIRECTORY: ${{ inputs.directory }}
+        LOCALES: ${{ inputs.locales }}
+      with:
+        run: |
+          errors=$ERRORS
           app=false
           [ -z "${APP_FILES// /}" ] || app=true
-          echo "app changed: $app, release notes filled: $filled/$total"
-          if [ "$errors" -eq 0 ] && [ "$app" = true ] && [ "$filled" -lt "$total" ]
+          echo "app changed: $app, release notes filled: $FILLED/$TOTAL"
+          if [ "$errors" -eq 0 ] && [ "$app" = true ] && [ "$FILLED" -lt "$TOTAL" ]
           then
             gh_error "this pull request changes the app: describe it in $DIRECTORY ($LOCALES)"
             errors=$((errors + 1))
