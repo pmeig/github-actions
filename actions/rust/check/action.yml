@@ -29,6 +29,14 @@ inputs:
     default: 'coverage'
     required: false
     description: 'folder, relative to workspace, receiving rust.lcov and fmt.patch'
+  coverage-ignore:
+    default: ''
+    required: false
+    description: 'regex of the source files left out of the coverage (cargo llvm-cov --ignore-filename-regex), relative to workspace, e.g. the files of sonar.coverage.exclusions'
+  coverage-threshold:
+    default: ''
+    required: false
+    description: 'minimum percentage of covered lines, e.g. 100 (every line has a hit, the lines without one are named); empty to skip the gate'
   audit:
     default: 'true'
     required: false
@@ -146,9 +154,40 @@ runs:
       uses: pmeig/github-actions/actions/shell@main
       env:
         COVERAGE_DIR: ${{ inputs.coverage-dir }}
+        COVERAGE_IGNORE: ${{ inputs.coverage-ignore }}
       with:
         workspace: ${{ inputs.workspace }}
-        run: cargo llvm-cov $CARGO_SCOPE ${CARGO_TEST_FEATURES:-} --lcov --output-path "$COVERAGE_DIR/rust.lcov"
+        run: |
+          ignore=()
+          [ -z "$COVERAGE_IGNORE" ] || ignore=(--ignore-filename-regex "$COVERAGE_IGNORE")
+          cargo llvm-cov $CARGO_SCOPE ${CARGO_TEST_FEATURES:-} "${ignore[@]}" --lcov --output-path "$COVERAGE_DIR/rust.lcov"
+
+    - name: coverage gate
+      id: gate
+      if: inputs.coverage-threshold != '' && steps.tests.outcome == 'success'
+      continue-on-error: true
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        COVERAGE_DIR: ${{ inputs.coverage-dir }}
+        THRESHOLD: ${{ inputs.coverage-threshold }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          lcov="$COVERAGE_DIR/rust.lcov"
+          [ -s "$lcov" ] || gh_fail "no coverage report: $lcov"
+          awk -F'[:,]' -v threshold="$THRESHOLD" '
+            /^SF:/ { file = $2 }
+            /^DA:/ { total++; if ($3 == 0) missed[++count] = file ":" $2 }
+            END {
+              covered = total - count
+              percent = total ? covered * 100 / total : 100
+              printf "Rust coverage: %.2f %% of %d lines (minimum %s %%)\n", percent, total, threshold
+              if (percent < threshold) {
+                print "Lines without a test (" count "):"
+                for (i = 1; i <= count; i++) print missed[i]
+                exit 1
+              }
+            }' "$lcov"
 
     - name: clippy extra package
       id: extra-clippy
@@ -177,6 +216,7 @@ runs:
           fmt=${{ steps.fmt.outcome }}
           clippy=${{ steps.clippy.outcome }}
           tests=${{ steps.tests.outcome }}
+          gate=${{ steps.gate.outcome }}
           extra-clippy=${{ steps.extra-clippy.outcome }}
           audit=${{ steps.audit.outcome }}
       with:
