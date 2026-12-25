@@ -1,0 +1,54 @@
+name: microsoft store layout
+description: >
+  folder of a Store package (.msix) content: AppxManifest.xml filled from a template and an identity.json (values XML-escaped,
+  {{name}} of the identity and {{version}}), and the assets. The programs and other files are added afterwards. Needs jq
+
+inputs:
+  version:
+    required: true
+    description: MAJOR.MINOR.PATCH of the package (written MAJOR.MINOR.PATCH.0 in the manifest)
+  store:
+    required: true
+    description: folder holding identity.json, AppxManifest.template.xml and Assets, relative to the repository root
+  output:
+    required: true
+    description: folder of the layout, relative to the repository root
+  deployable:
+    default: 'false'
+    description: fail while identity.json holds REPLACE (Partner Center values not filled yet), otherwise only a warning
+
+runs:
+  using: composite
+  steps:
+    - name: check the identity
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        STORE: ${{ inputs.store }}
+        DEPLOYABLE: ${{ inputs.deployable }}
+      run: |
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error title=store layout::version $VERSION is not MAJOR.MINOR.PATCH"; exit 1; }
+        placeholders=$(jq -r '[.identityName, .publisher, .publisherDisplayName, .displayName, .description] | map(select(contains("REPLACE"))) | length' "$STORE/identity.json")
+        if [ "$placeholders" -gt 0 ]
+        then
+          [ "$DEPLOYABLE" != true ] || { echo "::error title=store layout::$STORE/identity.json still holds placeholders (see Partner Center)"; exit 1; }
+          echo "::warning title=store layout::$STORE/identity.json still holds placeholders"
+        fi
+    - name: manifest and assets
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        STORE: ${{ inputs.store }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT/Assets"
+        cp -R "$STORE/Assets/." "$OUTPUT/Assets/"
+        jq -j -Rs --slurpfile id "$STORE/identity.json" --arg version "$VERSION.0" '
+          ($id[0] | {identityName, publisher, publisherDisplayName, displayName, description}
+            | map_values(gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("\""; "&quot;") | gsub("'"'"'"; "&apos;"))
+            + {version: $version}) as $values
+          | reduce ($values | keys[]) as $key (.; gsub("\\{\\{" + $key + "\\}\\}"; $values[$key]))
+        ' "$STORE/AppxManifest.template.xml" > "$OUTPUT/AppxManifest.xml"
+        ! grep -q '{{[A-Za-z]*}}' "$OUTPUT/AppxManifest.xml" || { echo "::error title=store layout::unfilled value in AppxManifest.xml"; exit 1; }
