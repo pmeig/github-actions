@@ -22,34 +22,37 @@ inputs:
   app-paths:
     required: true
     description: >
-      what ships in the app, space or newline separated: a path ending with `/` is a folder (every file under it), any other is one file.
-      The old path of a renamed file counts too (moved out of the app)
-  pull-request:
-    default: ${{ github.event.pull_request.number }}
-    required: false
-    description: 'pull request number'
-  repo:
-    default: ${{ github.repository }}
-    required: false
-    description: 'owner/name of the repository'
-  token:
-    default: ${{ github.token }}
-    required: false
-    description: 'token that reads the files of the pull request'
+      what ships in the app, space or newline separated, each one the start of a path (a folder ends with `/`, a file is its full path);
+      the files of the pull request come from actions/github/diff
 runs:
   using: composite
   steps:
+    - name: app filter
+      id: filter
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        APP_PATHS: ${{ inputs.app-paths }}
+      with:
+        run: |
+          filter=''
+          for path in $APP_PATHS
+          do
+            filter="$filter start=$path"
+          done
+          gh_output filter "${filter# }"
+    - name: files of the app changed
+      id: diff
+      uses: pmeig/github-actions/actions/github/diff@main
+      with:
+        includes: ${{ steps.filter.outputs.single }}
     - name: release notes
       uses: pmeig/github-actions/actions/shell@main
       env:
-        GH_TOKEN: ${{ inputs.token }}
-        REPO: ${{ inputs.repo }}
-        PULL_REQUEST: ${{ inputs.pull-request }}
+        APP_FILES: ${{ steps.diff.outputs.files }}
         DIRECTORY: ${{ inputs.directory }}
         LOCALES: ${{ inputs.locales }}
         PREFIX: ${{ inputs.prefix }}
         MAX_LENGTH: ${{ inputs.max-length }}
-        APP_PATHS: ${{ inputs.app-paths }}
       with:
         run: |
           errors=0
@@ -77,19 +80,8 @@ runs:
             [ "$length" -eq 0 ] || filled=$((filled + 1))
           done
           [ "$errors" -gt 0 ] || [ "$filled" -eq 0 ] || [ "$filled" -eq "$total" ] || { gh_error "write the release notes in every language ($LOCALES) or in none"; errors=$((errors + 1)); }
-          changed=$(gh api --paginate "repos/$REPO/pulls/$PULL_REQUEST/files" --jq '.[] | .filename, (.previous_filename // empty)' | tr -d '\r')
           app=false
-          while IFS= read -r changed_file
-          do
-            [ -n "$changed_file" ] || continue
-            for path in $APP_PATHS
-            do
-              case "$path" in
-                */) [ "${changed_file#"$path"}" = "$changed_file" ] || app=true ;;
-                *) [ "$changed_file" != "$path" ] || app=true ;;
-              esac
-            done
-          done <<< "$changed"
+          [ -z "${APP_FILES// /}" ] || app=true
           echo "app changed: $app, release notes filled: $filled/$total"
           if [ "$errors" -eq 0 ] && [ "$app" = true ] && [ "$filled" -lt "$total" ]
           then
