@@ -82,8 +82,8 @@ outputs:
     value: ${{ steps.flows.outputs.report }}
     description: path of the JUnit report
   flows:
-    value: ${{ steps.list.outputs.files }}
-    description: the flow files run, separated by space
+    value: ${{ steps.list.outputs.single }}
+    description: the flow files run, separated by space, a space inside a name encoded as `~` (restore it with `gh_restore_space '~'`)
 
 runs:
   using: composite
@@ -97,14 +97,15 @@ runs:
         version: ${{ inputs.maestro-version }}
     - id: apk
       name: folder of the APK
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         APK: ${{ inputs.apk-path }}
-      run: echo "folder=$(dirname "$APK")" >> "$GITHUB_OUTPUT"
+      with:
+        run: gh_output 'folder' "$(dirname "$APK")"
     - uses: actions/download-artifact@v7
       with:
         name: ${{ inputs.apk-artifact }}
-        path: ${{ steps.apk.outputs.folder }}
+        path: ${{ steps.apk.outputs.single }}
     # the emulators of this job are removed by the last step, whatever happens before
     - id: emulators
       uses: pmeig/github-actions/actions/android/emulator@main
@@ -115,22 +116,31 @@ runs:
         apk: ${{ inputs.apk-path }}
     - name: prepare the devices
       if: inputs.prepare-script != ''
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         SCRIPT: ${{ inputs.prepare-script }}
         DEVICES: ${{ steps.emulators.outputs.devices }}
-      run: bash "$SCRIPT" "$DEVICES"
+      with:
+        run: bash "$SCRIPT" "$DEVICES"
     - id: list
       name: list the flows
-      shell: bash
-      working-directory: ${{ inputs.working-directory }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PATTERN: ${{ inputs.flows }}
-      run: bash "${{ github.action_path }}/list-flows.sh" "$PATTERN"
+      with:
+        workspace: ${{ inputs.working-directory }}
+        run: |
+          # the glob is expanded here, not by the caller; each flow listed by itself (a folder would be ONE flow for maestro/test)
+          shopt -s nullglob
+          # shellcheck disable=SC2206
+          files=($PATTERN)
+          (( ${#files[@]} > 0 )) || gh_fail "no flow matches '$PATTERN' in $(pwd)"
+          echo "${#files[@]} flow(s)" >&2
+          gh_output 'files' "$(gh_list "$(printf '%s\n' "${files[@]}")")"
     - id: flows
       uses: pmeig/github-actions/actions/maestro/test@main
       with:
-        flows: ${{ steps.list.outputs.files }}
+        flows: ${{ steps.list.outputs.single }}
         devices: ${{ steps.emulators.outputs.devices }}
         working-directory: ${{ inputs.working-directory }}
         env: ${{ inputs.env }}
@@ -138,11 +148,17 @@ runs:
     # what the device logged, to find why a flow failed (the screenshots of the failed steps are in the report)
     - name: logcat of the devices
       if: ${{ failure() }}
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         DEVICES: ${{ steps.emulators.outputs.devices }}
         OUTPUT: ${{ inputs.working-directory }}/${{ inputs.output }}
-      run: bash "${{ github.action_path }}/logcat.sh" "$OUTPUT" "$DEVICES"
+      with:
+        run: |
+          mkdir -p "$OUTPUT"
+          for serial in ${DEVICES//,/ }
+          do
+            adb -s "$serial" logcat -d -t 5000 > "$OUTPUT/logcat-${serial//[:.]/_}.txt" 2> /dev/null || true
+          done
     - uses: actions/upload-artifact@v6
       if: ${{ !cancelled() }}
       with:

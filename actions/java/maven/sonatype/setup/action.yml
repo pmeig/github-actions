@@ -48,7 +48,7 @@ runs:
       run: |
         if [ -n '${{ inputs.gpg-key }}' ]
         then
-          echo 'GPG_KEY=${{ inputs.gpg-key }}' >> $GITHUB_ENV
+          printf 'GPG_KEY=%s\n' "$(printf '%s' '${{ inputs.gpg-key }}' | tr '\r\n' '  ')" >> $GITHUB_ENV
         fi
         if [ -n '${{ inputs.gpg-passphrase }}' ]
         then
@@ -63,7 +63,7 @@ runs:
       run: |
         if [ -n '${{ inputs.gpg-secret }}' ]
         then
-          echo 'GPG_SECRET=${{ inputs.gpg-secret }}' >> $GITHUB_ENV
+          printf 'GPG_SECRET=%s\n' "$(printf '%s' '${{ inputs.gpg-secret }}' | tr -d '\r\n')" >> $GITHUB_ENV
         fi
         
         echo "$GPG_SECRET" | base64 --decode | gpg --import --batch --no-tty

@@ -31,14 +31,21 @@ runs:
       id: servers
       if: ${{ inputs.servers != '' }}
       shell: bash
+      env:
+        SERVERS: ${{ inputs.servers }}
       run: |
-        echo 'value=<servers>${{ inputs.servers }}</servers>' >> $GITHUB_OUTPUT
+        # outputs are never multiline
+        value=${SERVERS//$'\r'/}
+        echo "value=<servers>${value//$'\n'/ }</servers>" >> $GITHUB_OUTPUT
     - name: profiles
       id: profiles
       if: ${{ inputs.profiles != '' }}
       shell: bash
+      env:
+        PROFILES: ${{ inputs.profiles }}
       run: |
-        echo 'value=<profiles>${{ inputs.profiles }}</profiles>' >> $GITHUB_OUTPUT
+        value=${PROFILES//$'\r'/}
+        echo "value=<profiles>${value//$'\n'/ }</profiles>" >> $GITHUB_OUTPUT
     - name: actives
       id: actives
       if: ${{ inputs.actives != '' }}

@@ -1,0 +1,77 @@
+name: microsoft store api
+description: 'one call of the Partner Center submission API on a Store product (used by the get and put submission actions)'
+inputs:
+  token:
+    required: false
+    default: ''
+    description: 'access token (default: env STORE_TOKEN)'
+  store-id:
+    required: false
+    default: ''
+    description: 'Store product id (default: env STORE_ID)'
+  method:
+    required: false
+    default: 'GET'
+    description: 'HTTP method: GET, POST, PUT or DELETE'
+  path:
+    required: false
+    default: ''
+    description: 'path after the product id, e.g. /submissions/123 (empty: the product itself)'
+  body-file:
+    required: false
+    default: ''
+    description: 'JSON file sent as body (empty: no body)'
+  fail:
+    required: false
+    default: 'true'
+    description: "'true': a non 2xx answer fails the step; 'false': the caller reads the code output"
+  api-url:
+    required: false
+    default: 'https://manage.devcenter.microsoft.com/v1.0/my/applications'
+    description: 'Partner Center API address'
+
+outputs:
+  body:
+    description: 'response body'
+    value: ${{ steps.call.outputs.body }}
+  code:
+    description: 'HTTP status code'
+    value: ${{ steps.call.outputs.code }}
+
+runs:
+  using: composite
+  steps:
+    - name: call
+      id: call
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token || env.STORE_TOKEN }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+        METHOD: ${{ inputs.method }}
+        API_PATH: ${{ inputs.path }}
+        BODY_FILE: ${{ inputs.body-file }}
+        FAIL: ${{ inputs.fail }}
+        API_URL: ${{ inputs.api-url }}
+      run: |
+        args=(-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json; charset=utf-8')
+        if [ -n "$BODY_FILE" ]
+        then
+          args+=(--data-binary @"$BODY_FILE")
+        elif [ "$METHOD" = POST ] || [ "$METHOD" = PUT ]
+        then
+          args+=(-H 'Content-Length: 0')
+        fi
+        out=$(curl -sS -w '\n%{http_code}' -X "$METHOD" "${args[@]}" "$API_URL/$STORE_ID$API_PATH")
+        code=${out##*$'\n'}
+        body=${out%$'\n'*}
+        if [ "${code:0:1}" != 2 ] && [ "$FAIL" = true ]
+        then
+          echo "::error::$METHOD ${API_PATH:-/} -> HTTP $code: ${body:0:400}"
+          exit 1
+        fi
+        # outputs are never multiline: JSON compacted, else newlines turned into spaces
+        body=$(jq -c . <<< "$body" 2> /dev/null || tr '\r\n' '  ' <<< "$body")
+        {
+          echo "code=$code"
+          echo "body=$body"
+        } >> "$GITHUB_OUTPUT"

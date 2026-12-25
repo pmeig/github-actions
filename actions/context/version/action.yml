@@ -19,19 +19,19 @@ inputs:
 
 outputs:
   semver:
-    value: ${{ steps.fragment.outputs.version }}
+    value: ${{ fromJSON(steps.fragment.outputs.json).version }}
     description: version without suffix
   release-suffix:
     value: ${{ steps.release-suffix.outputs.value }}
     description: suffix use for environment
   suffix:
-    value: ${{ steps.fragment.outputs.suffix }}
+    value: ${{ fromJSON(steps.fragment.outputs.json).suffix }}
     description: current suffix on version extracted
   version:
-    value: ${{ steps.fragment.outputs.version }}${{ steps.fragment.outputs.suffix }}
+    value: ${{ fromJSON(steps.fragment.outputs.json).version }}${{ fromJSON(steps.fragment.outputs.json).suffix }}
     description: current version with suffix
   release:
-    value: ${{ steps.fragment.outputs.version }}${{ steps.release-suffix.outputs.value }}
+    value: ${{ fromJSON(steps.fragment.outputs.json).version }}${{ steps.release-suffix.outputs.value }}
     description: version with suffix
 
 runs:
@@ -39,21 +39,22 @@ runs:
   steps:
     - name: tag
       id: tag
-      shell: bash
       if: ${{ github.event_name != 'workflow_dispatch' && inputs.env != 'dev' && inputs.version == '' }}
-      run: |
-        if [[ "$GITHUB_REF" == *"/tags/"* ]]
-        then
-          tag=$(echo ${GITHUB_REF/refs\/tags\//})
-          tag=${tag:1:${#tag} - 1}
-          echo "version=$tag" >> $GITHUB_OUTPUT
-        fi
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: |
+          if [[ "$GITHUB_REF" == *"/tags/"* ]]
+          then
+            tag=$(echo ${GITHUB_REF/refs\/tags\//})
+            tag=${tag:1:${#tag} - 1}
+            gh_output version "$tag"
+          fi
     - uses: actions/checkout@v6
-      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && hashFiles('**/pom.xml') == '' && hashFiles('**/package.json') == '' && hashFiles('**/gradle.properties') == '' }}
+      if: ${{ steps.tag.outputs.single == '' && inputs.version == '' && hashFiles('**/pom.xml') == '' && hashFiles('**/package.json') == '' && hashFiles('**/gradle.properties') == '' }}
       name: checkout current project
     - name: get version in pom
       id: pom
-      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && hashFiles('**/pom.xml') != '' }}
+      if: ${{ steps.tag.outputs.single == '' && inputs.version == '' && hashFiles('**/pom.xml') != '' }}
       uses: pmeig/github-actions/actions/java/maven/read@main
       with:
         workspace: ${{ inputs.workspace }}
@@ -62,54 +63,59 @@ runs:
     # Gradle (Android): version= of gradle.properties first, else versionName / version of app/build.gradle.kts
     - name: get version in gradle
       id: gradle
-      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && steps.pom.outputs.value == '' }}
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
-      run: |
-        version=''
-        if [ -f gradle.properties ]
-        then
-          # no match is not an error (bash -e -o pipefail)
-          version=$(grep -E '^\s*version\s*=' gradle.properties | head -1 | cut -d'=' -f2- | tr -d ' \r\t' || true)
-        fi
-        if [ -z "$version" ] && [ -f app/build.gradle.kts ]
-        then
-          version=$(sed -nE 's/^\s*(versionName|version)\s*=\s*"([^"]+)".*/\2/p' app/build.gradle.kts | head -1)
-        fi
-        echo "value=$version" >> $GITHUB_OUTPUT
+      if: ${{ steps.tag.outputs.single == '' && inputs.version == '' && steps.pom.outputs.value == '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        sources: ${{ github.action_path }}/version.sh
+        run: gh_output value "$(gradle_version)"
+    # Rust: version of [package] or [workspace.package] of Cargo.toml (the first one of the file)
+    - name: get version in cargo
+      id: cargo
+      if: ${{ steps.tag.outputs.single == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.single == '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        sources: ${{ github.action_path }}/version.sh
+        run: gh_output value "$(cargo_version)"
     - name: get version in package
       id: node
-      if: ${{ steps.tag.outputs.version == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.value == '' }}
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
-      run: |
-        echo "version=$(jq -rc '.version' package.json)" >> $GITHUB_OUTPUT
+      if: ${{ steps.tag.outputs.single == '' && inputs.version == '' && steps.pom.outputs.value == '' && steps.gradle.outputs.single == '' && steps.cargo.outputs.single == '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: gh_output version "$(jq -rc '.version' package.json)"
     - name: input version
       if: ${{ inputs.version != '' }}
-      shell: bash
       id: version
-      run: |
-        echo 'version=${{ inputs.version }}' >> $GITHUB_OUTPUT
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        VERSION: ${{ inputs.version }}
+      with:
+        run: gh_output version "$VERSION"
     - name: split suffix and version
       id: fragment
-      shell: bash
-      run: |
-        version='${{ steps.tag.outputs.version }}${{ steps.node.outputs.version }}${{ steps.pom.outputs.value }}${{ steps.gradle.outputs.value }}${{ steps.version.outputs.version }}'
-        if [ -n "$version" ]
-        then
-          version=${version/-/@}
-          value=$(echo $version | cut -d'@' -f1)
-          suffix=$(echo $version | cut -d'@' -f2)
-          if [ -n "$suffix" ]
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        VERSION: ${{ steps.tag.outputs.single }}${{ steps.node.outputs.single }}${{ steps.pom.outputs.value }}${{ steps.gradle.outputs.single }}${{ steps.cargo.outputs.single }}${{ steps.version.outputs.single }}
+      with:
+        run: |
+          version="$VERSION"
+          if [ -n "$version" ]
           then
-            suffix="-$suffix"
+            version=${version/-/@}
+            value=$(echo $version | cut -d'@' -f1)
+            suffix=$(echo $version | cut -d'@' -f2)
+            if [ -n "$suffix" ]
+            then
+              suffix="-$suffix"
+            fi
+            gh_output version "$value"
+            gh_output suffix "$suffix"
           fi
-          echo version=$value >> $GITHUB_OUTPUT
-          echo suffix=$suffix >> $GITHUB_OUTPUT
-        fi
     - name: release suffix
       id: release-suffix
-      if: ${{ steps.fragment.outputs.suffix }}
+      if: ${{ fromJSON(steps.fragment.outputs.json).suffix }}
       uses: pmeig/github-actions/actions/context/version/suffix@main
       with:
         env: ${{ inputs.env }}

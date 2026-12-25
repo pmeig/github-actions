@@ -49,41 +49,23 @@ runs:
           compgen -G "$FRAGMENTS/$PREFIX$module-*" > /dev/null || missing+="$module,"
         done
         echo "modules=${missing%,}" >> "$GITHUB_OUTPUT"
+    - name: sonar functions
+      id: tools
+      if: ${{ steps.missing.outputs.modules != '' }}
+      uses: pmeig/github-actions/actions/sonar/tools@main
     - name: fragments of the latest successful run of the workflow
       id: previous
       if: ${{ steps.missing.outputs.modules != '' }}
       shell: bash
       env:
+        TOOLS: ${{ steps.tools.outputs.path }}
         MODULES: ${{ steps.missing.outputs.modules }}
         PREFIX: ${{ inputs.prefix }}
         FRAGMENTS: ${{ inputs.fragments }}
         BRANCH: ${{ inputs.branch }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        # newest artifact <base>-<hash> of another successful run of this workflow (never of a fork), as "<run> <name>"
-        find_artifact() {
-          local page out run name
-          local workflow
-          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id | tr -d '\r')
-          for page in $(seq 1 10)
-          do
-            out=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&page=$page" --jq '(.artifacts | length),
-              (.artifacts | sort_by(.created_at) | reverse | .[]
-                | select((.expired | not) and (.name | startswith(env.BASE + "-")) and (env.BRANCH == "" or .workflow_run.head_branch == env.BRANCH)
-                    and .workflow_run.head_repository_id == .workflow_run.repository_id)
-                | [.workflow_run.id, .name] | @tsv)' | tr -d '\r')
-            while IFS=$'\t' read -r run name
-            do
-              [ -n "$run" ] && [ "$run" != "$GITHUB_RUN_ID" ] || continue
-              if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.conclusion, .workflow_id] | @tsv' | tr -d '\r')" = "success	$workflow" ]
-              then
-                printf '%s %s\n' "$run" "$name"
-                return 0
-              fi
-            done < <(tail -n +2 <<< "$out")
-            [ "$(head -n 1 <<< "$out")" -ge 100 ] || return 0
-          done
-        }
+        source "$TOOLS"
         for module in ${MODULES//,/ }
         do
           export BASE="$PREFIX$module"

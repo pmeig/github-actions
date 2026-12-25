@@ -6,7 +6,7 @@ description: >
 inputs:
   flows:
     required: true
-    description: flow files (or folders) to run, separated by space
+    description: flow files (or folders) to run, separated by space, a space inside a name encoded as `~`
   devices:
     required: true
     description: ids of the devices (adb serials), separated by comma
@@ -41,6 +41,7 @@ runs:
         VARIABLES: ${{ inputs.env }}
         OUTPUT: ${{ inputs.output }}
       run: |
+        source "$GITHUB_ACTION_PATH/../../shell/github/github.sh"
         [ -n "$FLOWS" ] || { echo "no flow to run"; exit 0; }
         mkdir -p "$OUTPUT"
         output=$(cd "$OUTPUT" && pwd)
@@ -50,6 +51,10 @@ runs:
           [ -n "$variable" ] && args+=(-e "$variable")
         done <<< "$VARIABLES"
         read -ra flows <<< "$FLOWS"
+        for index in "${!flows[@]}"
+        do
+          flows[index]=$(gh_restore_space '~' "${flows[index]}")
+        done
         shards=$(echo "$DEVICES" | tr ',' '\n' | grep -c .)
         # never more shards than flows (maestro refuses it)
         (( shards > ${#flows[@]} )) && shards=${#flows[@]}

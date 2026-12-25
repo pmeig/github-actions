@@ -64,7 +64,7 @@ outputs:
     value: ${{ inputs.workspace }}/sonar-project.properties
     description: config sonar
   key:
-    value: ${{ steps.properties.outputs.key }}
+    value: ${{ steps.key.outputs.single }}
     description: sonar.projectKey used
   fragment:
     value: ${{ steps.fragment.outputs.fragment }}
@@ -73,123 +73,270 @@ outputs:
     value: ${{ steps.fragment.outputs.name }}
     description: fragment name (with fragment)
   coverage:
-    value: ${{ inputs.fragment == 'true' && steps.fragment.outputs.coverage || steps.coverage.outputs.coverage }}
+    value: ${{ inputs.fragment == 'true' && steps.fragment.outputs.coverage || steps.coverage.outputs.single }}
     description: lcov report path(s), repository-relative, comma separated
 
 runs:
   using: composite
   steps:
+    - name: sources
+      id: sources
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.sources }}
+    - name: test sources
+      id: tests
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.sources-test }}
+    - name: lcov reports
+      id: reports
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.lcov }}
+    - name: sonar functions
+      id: tools
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/sonar/tools@main
+    - name: node folders
+      id: folders
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        SOURCES: ${{ steps.sources.outputs.items }}
+        TESTS: ${{ steps.tests.outputs.items }}
+        TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
+        EXCLUSIONS: ${{ inputs.exclusion }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          sources=${SOURCES:-src}
+          set -f
+          for folder in $sources
+          do
+            folder=$(gh_restore_space '~' "$folder")
+            [ -e "$folder" ] || sonar_fail "source folder missing: $WORKSPACE/$folder"
+          done
+          set +f
+
+          tests=$TESTS
+          if [ -z "$tests" ]
+          then
+            for folder in test tests __tests__
+            do
+              if [ -d "$folder" ]; then tests=$folder; break; fi
+            done
+          fi
+          tests=${tests:-$sources}
+
+          exclusions=${EXCLUSIONS//$'\n'/,}
+          # tests next to the sources: a file cannot be both
+          [ "$tests" != "$sources" ] || exclusions+=",${TEST_INCLUSIONS//$'\n'/,}"
+
+          gh_output 'exclusions' "$exclusions"
+          gh_output 'tests' "$tests"
+          gh_output 'sources' "$sources"
+
+    - name: node sonar entries from folders
+      id: folders-entries
+      if: ${{ inputs.fragment == 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        SOURCES: ${{ fromJSON(steps.folders.outputs.json).sources }}
+        TESTS: ${{ fromJSON(steps.folders.outputs.json).tests }}
+        TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
+        TSCONFIG: ${{ inputs.tsconfig }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          set -f
+          for folder in $SOURCES
+          do
+            folder=$(gh_restore_space '~' "$folder")
+            to_entries 'list' 'sonar.sources' "$folder"
+          done
+          for folder in $TESTS
+          do
+            folder=$(gh_restore_space '~' "$folder")
+            to_entries 'list' 'sonar.tests' "$folder"
+          done
+          set +f
+          to_entries 'list' 'sonar.test.inclusions' "${TEST_INCLUSIONS//$'\n'/,}"
+          [ ! -f "${TSCONFIG:-tsconfig.json}" ] || to_entries 'list' 'sonar.typescript.tsconfigPaths' "${TSCONFIG:-tsconfig.json}"
+          gh_output 'entries' "$entries"
+
+    - name: node sonar coverage entries
+      id: coverage-entries
+      if: ${{ inputs.fragment == 'true' && inputs.lcov != 'none' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        REPORTS: ${{ steps.reports.outputs.items }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          reports=$REPORTS
+          if [ -z "$reports" ]
+          then
+            reports=$(gh_list "$(find . -name lcov.info -not -path '*/node_modules/*' | sed 's#^\./##' | LC_ALL=C sort | head -n 1)") || exit 1
+          fi
+          [ -n "$reports" ] || sonar_fail "no lcov.info found in $WORKSPACE (input lcov, 'none' for a module without coverage)"
+          set -f
+          for report in $reports
+          do
+            report=$(gh_restore_space '~' "$report")
+            [ -f "$report" ] || sonar_fail "coverage report missing: $WORKSPACE/$report"
+            to_entries 'lcov' 'sonar.javascript.lcov.reportPaths' "$report"
+          done
+          set +f
+          gh_output 'entries' "$entries"
+
     - name: node sonar fragment
       id: fragment
       if: ${{ inputs.fragment == 'true' }}
-      shell: bash
-      env:
-        WORKSPACE: ${{ inputs.workspace }}
-        NAME: ${{ inputs.name }}
-        OUTPUT: ${{ inputs.output }}
-        SOURCES: ${{ inputs.sources }}
-        TESTS: ${{ inputs.sources-test }}
-        TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
-        EXCLUSIONS: ${{ inputs.exclusion }}
-        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
-        LCOV: ${{ inputs.lcov }}
-        TSCONFIG: ${{ inputs.tsconfig }}
-      run: bash "$GITHUB_ACTION_PATH/fragment.sh"
-    - name: create sonar-project.properties
-      id: properties
+      uses: pmeig/github-actions/actions/sonar/fragment@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        kind: node
+        name: ${{ inputs.name }}
+        output: ${{ inputs.output }}
+        exclusions: ${{ fromJSON(steps.folders.outputs.json).exclusions }}
+        coverage-exclusions: ${{ inputs.coverage-exclusions }}
+        entries: "${{ steps.folders-entries.outputs.single }}${{ steps.coverage-entries.outputs.single }}"
+    - name: sonar project key
+      id: key
       if: ${{ inputs.fragment != 'true' }}
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         KEY: ${{ inputs.key }}
         WORKSPACE: ${{ inputs.workspace }}
-        SOURCES: ${{ inputs.sources }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          if [ -f sonar-project.properties ]
+          then
+            echo "::notice title=sonar::$WORKSPACE/sonar-project.properties exists, not generated"
+            gh_output 'exists' 'true'
+            gh_output 'key' "$(grep '^sonar.projectKey=' sonar-project.properties | cut -d'=' -f2-)"
+          else
+            key="$KEY"
+            if [ -z "$key" ]
+            then
+              key="${GITHUB_REPOSITORY#*/}"
+              module=$(basename "$(realpath .)")
+              if [ "$(realpath .)" != "$(realpath "$GITHUB_WORKSPACE")" ]
+              then
+                key="$key-$module"
+              fi
+            fi
+            gh_output 'exists' 'false'
+            gh_output 'key' "$key"
+          fi
+
+    - name: sonar tests folder
+      id: tests-folder
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
         TESTS: ${{ inputs.sources-test }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          tests="$TESTS"
+          if [ -z "$tests" ]
+          then
+            for folder in test tests __tests__
+            do
+              if [ -d "$folder" ]
+              then
+                tests="$folder"
+                break
+              fi
+            done
+          fi
+          gh_output 'tests' "$tests"
+
+    - name: sonar lcov report
+      id: lcov
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        LCOV: ${{ inputs.lcov }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          lcov="$LCOV"
+          if [ -z "$lcov" ]
+          then
+            lcov=$(find . -name lcov.info -not -path '*/node_modules/*' | head -n 1)
+            lcov="${lcov#./}"
+          fi
+          gh_output 'lcov' "${lcov:-coverage/lcov.info}"
+
+    - name: write sonar-project.properties
+      id: properties
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        KEY: ${{ fromJSON(steps.key.outputs.json).key }}
+        SOURCES: ${{ inputs.sources }}
+        TESTS: ${{ fromJSON(steps.tests-folder.outputs.json).tests }}
         TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
         EXCLUSIONS: ${{ inputs.exclusion }}
         COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
-        LCOV: ${{ inputs.lcov }}
+        LCOV: ${{ fromJSON(steps.lcov.outputs.json).lcov }}
         TSCONFIG: ${{ inputs.tsconfig }}
-      run: |
-        if [ -f sonar-project.properties ]
-        then
-          echo "::notice title=sonar::$WORKSPACE/sonar-project.properties exists, not generated"
-          echo "key=$(grep '^sonar.projectKey=' sonar-project.properties | cut -d'=' -f2-)" >> $GITHUB_OUTPUT
-          exit 0
-        fi
-
-        key="$KEY"
-        if [ -z "$key" ]
-        then
-          key="${GITHUB_REPOSITORY#*/}"
-          module=$(basename "$(realpath .)")
-          if [ "$(realpath .)" != "$(realpath "$GITHUB_WORKSPACE")" ]
-          then
-            key="$key-$module"
-          fi
-        fi
-
-        tests="$TESTS"
-        if [ -z "$tests" ]
-        then
-          for folder in test tests __tests__
-          do
-            if [ -d "$folder" ]
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          {
+            echo "sonar.projectKey=$KEY"
+            echo "sonar.projectName=$KEY"
+            if [ -f package.json ]
             then
-              tests="$folder"
-              break
+              echo "sonar.projectVersion=$(jq -r '.version' package.json)"
             fi
-          done
-        fi
-
-        lcov="$LCOV"
-        if [ -z "$lcov" ]
-        then
-          lcov=$(find . -name lcov.info -not -path '*/node_modules/*' | head -n 1)
-          lcov="${lcov#./}"
-        fi
-        lcov="${lcov:-coverage/lcov.info}"
-
-        {
-          echo "sonar.projectKey=$key"
-          echo "sonar.projectName=$key"
-          if [ -f package.json ]
-          then
-            echo "sonar.projectVersion=$(jq -r '.version' package.json)"
-          fi
-          echo 'sonar.sourceEncoding=UTF-8'
-          echo "sonar.sources=$SOURCES"
-          echo "sonar.exclusions=$EXCLUSIONS"
-          if [ -n "$tests" ]
-          then
-            echo "sonar.tests=$tests"
-          else
-            echo "sonar.tests=$SOURCES"
-          fi
-          echo "sonar.test.inclusions=$TEST_INCLUSIONS"
-          echo "sonar.typescript.tsconfigPaths=$TSCONFIG"
-          echo "sonar.javascript.lcov.reportPaths=$lcov"
-          if [ -n "$COVERAGE_EXCLUSIONS" ]
-          then
-            echo "sonar.coverage.exclusions=$COVERAGE_EXCLUSIONS"
-          fi
-        } > sonar-project.properties
-
-        echo "key=$key" >> $GITHUB_OUTPUT
-        cat sonar-project.properties
+            echo 'sonar.sourceEncoding=UTF-8'
+            echo "sonar.sources=$SOURCES"
+            echo "sonar.exclusions=$EXCLUSIONS"
+            if [ -n "$TESTS" ]
+            then
+              echo "sonar.tests=$TESTS"
+            else
+              echo "sonar.tests=$SOURCES"
+            fi
+            echo "sonar.test.inclusions=$TEST_INCLUSIONS"
+            echo "sonar.typescript.tsconfigPaths=$TSCONFIG"
+            echo "sonar.javascript.lcov.reportPaths=$LCOV"
+            if [ -n "$COVERAGE_EXCLUSIONS" ]
+            then
+              echo "sonar.coverage.exclusions=$COVERAGE_EXCLUSIONS"
+            fi
+          } > sonar-project.properties
+          cat sonar-project.properties
 
     - name: coverage report path
       id: coverage
       if: ${{ inputs.fragment != 'true' }}
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         WORKSPACE: ${{ inputs.workspace }}
-      run: |
-        module=$(realpath --relative-to="$GITHUB_WORKSPACE" "$WORKSPACE")
-        reports=$(sed -n 's/^sonar\.javascript\.lcov\.reportPaths=//p' "$WORKSPACE/sonar-project.properties" | tr -d '\r' | tr ',' '\n' |
-          while IFS= read -r report
-          do
-            report=${report#./}
-            [ -z "$report" ] || { [ "$module" = . ] && echo "$report" || echo "$module/$report"; }
-          done | paste -sd, -)
-        echo "coverage=$reports" >> "$GITHUB_OUTPUT"
+      with:
+        run: |
+          module=$(realpath --relative-to="$GITHUB_WORKSPACE" "$WORKSPACE")
+          reports=$(sed -n 's/^sonar\.javascript\.lcov\.reportPaths=//p' "$WORKSPACE/sonar-project.properties" | tr -d '\r' | tr ',' '\n' |
+            while IFS= read -r report
+            do
+              report=${report#./}
+              [ -z "$report" ] || { [ "$module" = . ] && echo "$report" || echo "$module/$report"; }
+            done | paste -sd, -)
+          gh_output 'coverage' "$reports"

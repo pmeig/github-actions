@@ -44,280 +44,98 @@ inputs:
 outputs:
   result:
     description: 'submitted | draft | pending | no-published | not-newer'
-    value: ${{ steps.result.outputs.result }}
+    value: ${{ fromJSON(steps.result.outputs.json).result }}
   submitted:
     description: "'true' when the submission was committed"
-    value: ${{ steps.result.outputs.submitted }}
+    value: ${{ fromJSON(steps.result.outputs.json).submitted }}
   previous:
     description: 'status of the refused/failed submission that was replaced (empty otherwise)'
-    value: ${{ steps.result.outputs.previous }}
+    value: ${{ fromJSON(steps.result.outputs.json).previous }}
 
 runs:
   using: composite
   steps:
-    - name: get credentials
-      shell: bash
+    - name: check credentials
+      id: check
+      uses: pmeig/github-actions/actions/shell@main
       env:
         TENANT_ID: ${{ inputs.tenant-id || env.STORE_TENANT_ID }}
         CLIENT_ID: ${{ inputs.client-id || env.STORE_CLIENT_ID }}
         CLIENT_SECRET: ${{ inputs.client-secret || env.STORE_CLIENT_SECRET }}
         STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
         PACKAGE: ${{ inputs.package }}
-      run: |
-        problems=''
-        for name in TENANT_ID CLIENT_ID CLIENT_SECRET STORE_ID
-        do
-          value="${!name}"
-          value="${value//[[:space:]]/}"
-          [ -z "$value" ] && problems="$problems $name"
-        done
-        shopt -s nullglob
-        # shellcheck disable=SC2086
-        files=($PACKAGE)
-        [ ${#files[@]} -eq 0 ] && problems="$problems PACKAGE(no file)"
-        if [ -n "$problems" ]
-        then
-          echo "::error::empty:$problems"
-          exit 2
-        fi
-        echo "::add-mask::$(echo "$TENANT_ID" | tr -d '[:space:]')"
-        echo "::add-mask::$(echo "$CLIENT_ID" | tr -d '[:space:]')"
-        echo "::add-mask::$(echo "$CLIENT_SECRET" | tr -d '[:space:]')"
-        {
-          echo "MSSTORE_TENANT=$(echo "$TENANT_ID" | tr -d '[:space:]')"
-          echo "MSSTORE_CLIENT=$(echo "$CLIENT_ID" | tr -d '[:space:]')"
-          echo "MSSTORE_SECRET=$(echo "$CLIENT_SECRET" | tr -d '[:space:]')"
-          echo "MSSTORE_ID=$(echo "$STORE_ID" | tr -d '[:space:]')"
-          echo "MSSTORE_RESULT="
-          echo "MSSTORE_PREVIOUS="
-        } >> "$GITHUB_ENV"
+      with:
+        run: |
+          problems=''
+          for name in TENANT_ID CLIENT_ID CLIENT_SECRET STORE_ID
+          do
+            value="${!name}"
+            value="${value//[[:space:]]/}"
+            [ -z "$value" ] && problems="$problems $name"
+          done
+          shopt -s nullglob
+          # shellcheck disable=SC2086
+          files=($PACKAGE)
+          [ ${#files[@]} -eq 0 ] && problems="$problems PACKAGE(no file)"
+          if [ -n "$problems" ]
+          then
+            echo "::error::empty:$problems"
+            exit 2
+          fi
+    - name: get credentials
+      id: credentials
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        TENANT_ID: ${{ inputs.tenant-id || env.STORE_TENANT_ID }}
+        CLIENT_ID: ${{ inputs.client-id || env.STORE_CLIENT_ID }}
+        CLIENT_SECRET: ${{ inputs.client-secret || env.STORE_CLIENT_SECRET }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+      with:
+        run: |
+          gh_mask "$(echo "$TENANT_ID" | tr -d '[:space:]')"
+          gh_mask "$(echo "$CLIENT_ID" | tr -d '[:space:]')"
+          gh_mask "$(echo "$CLIENT_SECRET" | tr -d '[:space:]')"
+          gh_output tenant "$(echo "$TENANT_ID" | tr -d '[:space:]')"
+          gh_output client "$(echo "$CLIENT_ID" | tr -d '[:space:]')"
+          gh_output secret "$(echo "$CLIENT_SECRET" | tr -d '[:space:]')"
+          gh_output store "$(echo "$STORE_ID" | tr -d '[:space:]')"
     - name: get access token
-      shell: bash
-      env:
-        LOGIN_URL: ${{ inputs.login-url }}
-      run: |
-        # only the HTTP status is ever logged, never the response body
-        status=$(curl -sS -o token.json.tmp -w '%{http_code}' -X POST "$LOGIN_URL/$MSSTORE_TENANT/oauth2/token" \
-          --data-urlencode grant_type=client_credentials \
-          --data-urlencode "client_id=$MSSTORE_CLIENT" \
-          --data-urlencode "client_secret=$MSSTORE_SECRET" \
-          --data-urlencode resource=https://manage.devcenter.microsoft.com)
-        token=$(jq -r '.access_token // empty' token.json.tmp 2> /dev/null)
-        rm -f token.json.tmp
-        if [ "$status" != 200 ]
-        then
-          echo "::error::token request refused (HTTP $status); check the Vault credentials and the role of the Azure AD app in Partner Center"
-          exit 1
-        fi
-        if [ -z "$token" ]
-        then
-          echo "::error::token response without access_token"
-          exit 1
-        fi
-        echo "::add-mask::$token"
-        echo "MSSTORE_TOKEN=$token" >> "$GITHUB_ENV"
-    - name: get submission context
-      shell: bash
-      env:
-        API_URL: ${{ inputs.api-url }}
-        AUTO: ${{ inputs.auto }}
-        PACKAGE: ${{ inputs.package }}
-      run: |
-        api() {
-          local method=$1 path=$2 out
-          out=$(curl -sS -w '\n%{http_code}' -X "$method" -H "Authorization: Bearer $MSSTORE_TOKEN" \
-            -H 'Content-Type: application/json; charset=utf-8' "$API_URL/$MSSTORE_ID$path")
-          code=${out##*$'\n'}
-          body=${out%$'\n'*}
-          if [ "${code:0:1}" != 2 ]
-          then
-            echo "::error::$method ${path:-/} -> HTTP $code: ${body:0:400}"
-            exit 1
-          fi
-          echo "$body"
-        }
-        stop() {
-          if [ "$AUTO" = true ] || [ "$AUTO" = 1 ]
-          then
-            echo "::warning::$2: skipped"
-            echo "MSSTORE_RESULT=$1" >> "$GITHUB_ENV"
-            [ -n "$previous" ] && echo "MSSTORE_PREVIOUS=$previous" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          echo "::error::$2"
-          exit 1
-        }
-        version_of() { echo "$1" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 | awk -F. '{ printf "%d.%d.%d.%d", $1, $2, $3, $4 + 0 }'; }
-        # 0 when $1 > $2
-        newer() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n1)" = "$1" ] && [ "$1" != "$2" ]; }
-        over='Canceled CommitFailed PreProcessingFailed CertificationFailed ReleaseFailed PublishFailed'
-        previous=''
-        app=$(api GET '')
-        pending=$(echo "$app" | jq -r '.pendingApplicationSubmission.id // empty')
-        published=$(echo "$app" | jq -r '.lastPublishedApplicationSubmission.id // empty')
-        if [ -n "$pending" ]
-        then
-          state=$(curl -sS -f -H "Authorization: Bearer $MSSTORE_TOKEN" "$API_URL/$MSSTORE_ID/submissions/$pending/status" | jq -r '.status // empty' || true)
-          # the first submission of a product is the owner's: never delete the pending one of a product without published submission
-          if [[ " $over " != *" $state "* ]] || [ -z "$state" ] || [ -z "$published" ]
-          then
-            stop pending "a submission is already pending for $MSSTORE_ID ($pending, status ${state:-unreadable}): finish or delete it in Partner Center first"
-          fi
-          if ! curl -sS -f -X DELETE -H "Authorization: Bearer $MSSTORE_TOKEN" "$API_URL/$MSSTORE_ID/submissions/$pending" > /dev/null
-          then
-            stop pending "the previous submission $pending of $MSSTORE_ID ended with the status $state but could not be deleted"
-          fi
-          previous=$state
-          echo "MSSTORE_PREVIOUS=$previous" >> "$GITHUB_ENV"
-          echo "::warning::the previous submission $pending of $MSSTORE_ID was refused or failed (status $state): it is over, it was deleted and the new package is submitted"
-        fi
-        if [ -z "$published" ]
-        then
-          stop no-published "$MSSTORE_ID has no published submission: the FIRST submission is made by hand in Partner Center"
-        fi
-        shopt -s nullglob
-        # shellcheck disable=SC2086
-        files=($PACKAGE)
-        names=()
-        for file in "${files[@]}"
-        do
-          names+=("$(basename "$file")")
-        done
-        if [ "$(printf '%s\n' "${names[@]}" | sort | uniq -d | wc -l)" -gt 0 ]
-        then
-          echo "::error::two packages with the same name: ${names[*]}"
-          exit 1
-        fi
-        versions=$(for name in "${names[@]}"; do version_of "$name"; echo; done | sort -u | grep -c . || true)
-        if [ "$versions" -gt 1 ]
-        then
-          echo "::error::the packages of one submission must carry one version: ${names[*]}"
-          exit 1
-        fi
-        mine=$(version_of "${names[0]}")
-        highest=$(api GET "/submissions/$published" | jq -r '[.applicationPackages[]?.version // empty] | .[]' \
-          | while read -r v; do version_of "$v"; echo; done | grep . | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n1 || true)
-        if [ -n "$mine" ] && [ -n "$highest" ] && ! newer "$mine" "$highest"
-        then
-          stop not-newer "the package ${names[*]} ($mine) is not newer than the published version $highest: raise the version of the app to send an update"
-        fi
-    - name: create submission
-      if: ${{ env.MSSTORE_RESULT == '' }}
-      shell: bash
-      env:
-        API_URL: ${{ inputs.api-url }}
-        PACKAGE: ${{ inputs.package }}
-      run: |
-        api() {
-          local method=$1 path=$2 data=${3:-} out
-          out=$(curl -sS -w '\n%{http_code}' -X "$method" -H "Authorization: Bearer $MSSTORE_TOKEN" \
-            -H 'Content-Type: application/json; charset=utf-8' ${data:+--data-binary @"$data"} "$API_URL/$MSSTORE_ID$path")
-          code=${out##*$'\n'}
-          body=${out%$'\n'*}
-          if [ "${code:0:1}" != 2 ]
-          then
-            echo "::error::$method ${path:-/} -> HTTP $code: ${body:0:400}"
-            exit 1
-          fi
-          echo "$body"
-        }
-        shopt -s nullglob
-        # shellcheck disable=SC2086
-        files=($PACKAGE)
-        submission=$(api POST /submissions)
-        id=$(echo "$submission" | jq -r '.id')
-        upload_url=$(echo "$submission" | jq -r '.fileUploadUrl')
-        echo "::add-mask::$upload_url"
-        echo "draft submission $id created for $MSSTORE_ID"
-        names=$(for file in "${files[@]}"; do basename "$file"; done | jq -R . | jq -sc .)
-        echo "$submission" | jq --argjson names "$names" '
-          .applicationPackages = ([.applicationPackages[]? | .fileStatus = "PendingDelete"]
-            + [$names[] | {fileName: ., fileStatus: "PendingUpload", minimumDirectXVersion: "None", minimumSystemRam: "None"}])' > submission.body.tmp
-        api PUT "/submissions/$id" submission.body.tmp > /dev/null
-        rm -f submission.body.tmp
-        {
-          echo "MSSTORE_SUBMISSION=$id"
-          echo "MSSTORE_UPLOAD_URL=$upload_url"
-        } >> "$GITHUB_ENV"
-    - name: zip and upload package
-      if: ${{ env.MSSTORE_RESULT == '' }}
-      shell: bash
-      env:
-        PACKAGE: ${{ inputs.package }}
-      run: |
-        shopt -s nullglob
-        # shellcheck disable=SC2086
-        files=($PACKAGE)
-        archive="$PWD/store-package.tmp.zip"
-        rm -f "$archive"
-        if command -v zip > /dev/null
-        then
-          # stored, no compression: the package is already compressed
-          zip -0 -j -q "$archive" "${files[@]}"
-        else
-          python3 - "$archive" "${files[@]}" <<'PY'
-        import sys, os, zipfile
-        with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
-            for f in sys.argv[2:]:
-                z.write(f, os.path.basename(f))
-        PY
-        fi
-        status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary @"$archive" "$MSSTORE_UPLOAD_URL")
-        size=$(wc -c < "$archive")
-        rm -f "$archive"
-        if [ "${status:0:1}" != 2 ]
-        then
-          echo "::error::package upload refused (HTTP $status)"
-          exit 1
-        fi
-        echo "uploaded (${size} bytes)"
-    - name: commit and poll status
-      if: ${{ env.MSSTORE_RESULT == '' }}
-      shell: bash
-      env:
-        API_URL: ${{ inputs.api-url }}
-        COMMIT: ${{ inputs.commit }}
-        POLL: ${{ inputs.poll-seconds }}
-      run: |
-        if [ "$COMMIT" != true ] && [ "$COMMIT" != 1 ]
-        then
-          echo "DRAFT left in Partner Center (submission $MSSTORE_SUBMISSION, not committed): the owner reviews it and submits it there"
-          echo "MSSTORE_RESULT=draft" >> "$GITHUB_ENV"
-          exit 0
-        fi
-        base="$API_URL/$MSSTORE_ID/submissions/$MSSTORE_SUBMISSION"
-        code=$(curl -sS -o commit.tmp -w '%{http_code}' -X POST -H "Authorization: Bearer $MSSTORE_TOKEN" -H 'Content-Length: 0' "$base/commit")
-        if [ "${code:0:1}" != 2 ]
-        then
-          echo "::error::POST commit -> HTTP $code: $(head -c 400 commit.tmp)"
-          rm -f commit.tmp
-          exit 1
-        fi
-        rm -f commit.tmp
-        status=CommitStarted
-        i=0
-        while [ "$i" -lt 40 ] && [ "$status" = CommitStarted ]
-        do
-          sleep "$POLL"
-          status=$(curl -sS -f -H "Authorization: Bearer $MSSTORE_TOKEN" "$base/status" | jq -r '.status')
-          i=$((i + 1))
-        done
-        echo "submission $MSSTORE_SUBMISSION status: $status"
-        # a submission already over never reached certification: fail, so that nothing is released
-        case " Canceled CommitFailed PreProcessingFailed CertificationFailed ReleaseFailed PublishFailed " in
-          *" $status "*)
-            echo "::error::the Store refused the submission (status $status): see Partner Center for the validation errors"
-            exit 1
-            ;;
-        esac
-        echo "MSSTORE_RESULT=submitted" >> "$GITHUB_ENV"
+      id: token
+      uses: pmeig/github-actions/actions/microsoft/store/token@main
+      with:
+        tenant-id: ${{ fromJSON(steps.credentials.outputs.json).tenant }}
+        client-id: ${{ fromJSON(steps.credentials.outputs.json).client }}
+        client-secret: ${{ fromJSON(steps.credentials.outputs.json).secret }}
+        login-url: ${{ inputs.login-url }}
+    - name: get submission
+      id: get
+      uses: pmeig/github-actions/actions/microsoft/store/submission/get@main
+      with:
+        token: ${{ steps.token.outputs.token }}
+        store-id: ${{ fromJSON(steps.credentials.outputs.json).store }}
+        package: ${{ inputs.package }}
+        auto: ${{ inputs.auto }}
+        api-url: ${{ inputs.api-url }}
+    - name: put submission
+      id: put
+      if: ${{ steps.get.outputs.result == '' }}
+      uses: pmeig/github-actions/actions/microsoft/store/submission/put@main
+      with:
+        token: ${{ steps.token.outputs.token }}
+        store-id: ${{ fromJSON(steps.credentials.outputs.json).store }}
+        package: ${{ inputs.package }}
+        commit: ${{ inputs.commit }}
+        api-url: ${{ inputs.api-url }}
+        poll-seconds: ${{ inputs.poll-seconds }}
     - name: result
       id: result
-      shell: bash
-      run: |
-        echo "result=$MSSTORE_RESULT"
-        {
-          echo "result=$MSSTORE_RESULT"
-          echo "submitted=$([ "$MSSTORE_RESULT" = submitted ] && echo true || echo false)"
-          echo "previous=$MSSTORE_PREVIOUS"
-        } >> "$GITHUB_OUTPUT"
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        RESULT: ${{ steps.get.outputs.result || steps.put.outputs.result }}
+        PREVIOUS: ${{ steps.get.outputs.previous }}
+      with:
+        run: |
+          echo "result=$RESULT"
+          gh_output result "$RESULT"
+          gh_output submitted "$([ "$RESULT" = submitted ] && echo true || echo false)"
+          gh_output previous "$PREVIOUS"

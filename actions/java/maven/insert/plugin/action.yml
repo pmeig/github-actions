@@ -16,7 +16,6 @@ runs:
     - name: settings
       shell: bash
       id: settings
-      if: ${{ steps.jacoco.outputs.exist == '' }}
       working-directory: ${{ inputs.workspace }}
       run: |
         prefix='<build><plugins>'

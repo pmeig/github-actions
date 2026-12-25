@@ -1,0 +1,120 @@
+name: rust windows build
+description: >
+  check and build the Windows programs of a cargo workspace in a throwaway container of the image of rust/windows/setup: clippy
+  (warnings are errors) and tests (Wine) of the packages, then the release build, and the programs are copied back in the output
+  folder. The sources are copied in (not mounted: the runner may itself be a container sharing the Docker socket of its host).
+  The cargo registry, the target folder and the Microsoft SDK are kept between runs in Docker volumes.
+  The container is removed (label of docker/cleanup)
+
+inputs:
+  image:
+    required: true
+    description: tools-image of rust/windows/setup
+  accept-licence:
+    required: true
+    description: "'yes' when the owner accepts the licence of the Microsoft CRT and Windows SDK (https://go.microsoft.com/fwlink/?LinkId=2086102), downloaded by cargo-xwin"
+  workspace:
+    required: false
+    default: '.'
+    description: folder of the cargo workspace (Cargo.lock), relative to the repository root; copied in the container with what it embeds (a front already built)
+  packages:
+    required: true
+    description: packages checked by clippy and tested, separated by space
+  release-packages:
+    required: false
+    default: ''
+    description: packages built in release, separated by space, default packages
+  features:
+    required: false
+    default: ''
+    description: features of the release build (cargo --features)
+  binaries:
+    required: true
+    description: names of the programs copied out, without .exe, separated by space
+  output:
+    required: true
+    description: folder where the programs are copied (<name>.exe), relative to the repository root
+  target:
+    required: false
+    default: x86_64-pc-windows-msvc
+    description: Rust target
+
+runs:
+  using: composite
+  steps:
+    - name: licence
+      shell: bash
+      env:
+        ACCEPT: ${{ inputs.accept-licence }}
+      run: |
+        [ "$ACCEPT" = yes ] || { echo "::error title=rust windows::the licence of the Microsoft SDK is not accepted (accept-licence: yes, https://go.microsoft.com/fwlink/?LinkId=2086102)"; exit 1; }
+    - name: start the container
+      id: container
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        name="rust-windows-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
+        # the label of the job: docker/cleanup removes the container even when this action was killed
+        docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" \
+          -v rust-windows-registry:/usr/local/cargo/registry -v rust-windows-target:/target -v rust-windows-xwin:/xwin \
+          -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "$IMAGE" sleep 7200 > /dev/null
+        echo "name=$name" >> "$GITHUB_OUTPUT"
+    - name: copy the sources
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        WORKSPACE: ${{ inputs.workspace }}
+      run: |
+        set -euo pipefail
+        tar -c -C "$WORKSPACE" --exclude=./target --exclude=node_modules --exclude=./store/dist --exclude=.angular . \
+          | docker exec -i "$NAME" sh -c 'mkdir -p /src && tar -x -C /src'
+    - name: check and build
+      id: run
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        PACKAGES: ${{ inputs.packages }}
+        RELEASE_PACKAGES: ${{ inputs.release-packages }}
+        FEATURES: ${{ inputs.features }}
+        BINARIES: ${{ inputs.binaries }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        status=0
+        docker exec -i -w /src -e PACKAGES -e RELEASE_PACKAGES -e FEATURES -e BINARIES -e TARGET "$NAME" bash -s <<'SCRIPT' || status=$?
+        set -euo pipefail
+        args=(); for p in $PACKAGES; do args+=(-p "$p"); done
+        release=(); for p in ${RELEASE_PACKAGES:-$PACKAGES}; do release+=(-p "$p"); done
+        features=(); [ -z "$FEATURES" ] || features=(--features "$FEATURES")
+        cargo xwin clippy --locked --target "$TARGET" "${args[@]}" --all-targets -- -D warnings
+        # xvfb-run never starts as the first process: keep commands around it
+        xvfb-run -a cargo xwin test --locked --target "$TARGET" "${args[@]}"
+        cargo xwin build --release --locked --target "$TARGET" "${release[@]}" "${features[@]}"
+        mkdir -p /out
+        for b in $BINARIES; do cp "/target/$TARGET/release/$b.exe" /out/; done
+        SCRIPT
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+    - name: copy the programs back
+      if: ${{ steps.run.outputs.status == '0' }}
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        rm -rf "$OUTPUT" && mkdir -p "$OUTPUT"
+        docker cp "$NAME:/out/." "$OUTPUT" > /dev/null
+        ls -l "$OUTPUT"
+    - name: remove the container
+      if: ${{ always() && steps.container.outputs.name != '' }}
+      shell: bash
+      env:
+        NAME: ${{ steps.container.outputs.name }}
+      run: docker rm -f "$NAME" > /dev/null 2>&1 || true
+    - name: result of the build
+      shell: bash
+      env:
+        STATUS: ${{ steps.run.outputs.status }}
+      run: |
+        [ "$STATUS" = 0 ] || { echo "::error title=rust windows::the check or the build failed (exit $STATUS)"; exit 1; }

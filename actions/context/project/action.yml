@@ -4,65 +4,74 @@ description: find type of project
 inputs:
   modules:
     required: false
-    description: all modules by space
+    description: all modules by space, a space inside a path encoded as `~` (output `parents` of github/diff)
     default: ''
 
 outputs:
   value:
-    value: ${{ steps.modules.outputs.value }}${{ inputs.modules }}
+    value: ${{ steps.modules.outputs.single }}${{ inputs.modules }}
+    description: modules analysed, separated by spaces (the input modules, or the folders found with a manifest), a space inside a path encoded as `~`
   types:
-    value: ${{ steps.type.outputs.value }}
+    value: ${{ fromJSON(steps.type.outputs.json).value }}
+    description: JSON object grouping the modules by kind (android, gradle, maven, node, rust), each one a list of `{type, path}` with the path of its manifest
   json:
-    value: ${{ steps.type.outputs.modules }}
+    value: ${{ fromJSON(steps.type.outputs.json).modules }}
+    description: JSON array with one `{name, type}` per module, name is the kind (android, gradle, maven, node, rust) and type the build tool
 
 runs:
   using: composite
   steps:
     - name: retrieve modules
       if: ${{ inputs.modules == '' }}
-      shell: bash
       id: modules
-      run: |
-        for pathFile in $(find . -depth 2 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 2 -o -name 'package.json' -depth 2 -o -name 'Cargo.toml' -depth 2)
-        do
-          module="$(echo "$pathFile" | cut -d'/' -f2)"
-          modules="$module $modules"
-        done
-        echo "value=$modules" >> $GITHUB_OUTPUT
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: |
+          modules=''
+          while IFS= read -r pathFile
+          do
+            module=$(gh_safe_space '~' "$(echo "$pathFile" | cut -d'/' -f2)")
+            modules="$module $modules"
+          done < <(find . -mindepth 2 -maxdepth 2 -type f \( -name 'gradle.properties' -o -name 'pom.xml' -o -name 'package.json' -o -name 'Cargo.toml' \))
+          gh_output value "$modules"
     - name: type
       id: type
-      shell: bash
-      run: |
-        json='{}'
-        modulesJson='[]'
-        for module in ${{ steps.modules.outputs.value }}${{ inputs.modules }}
-        do
-          type=''
-          pathFile="$(find "$module" -depth 1 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 1 -o -name 'package.json' -depth 1 -o -name 'Cargo.toml' -depth 1)"
-          if [[ "$pathFile" = *"gradle.properties" ]]
-          then
-            type='gradle'
-          fi
-          if [[ "$pathFile" = *"pom.xml"  ]]
-          then
-            type='maven'
-          fi
-          if [[ "$pathFile" = *"package.json"  ]]
-          then
-            type='node'
-          fi
-          if [[ "$pathFile" = *"Cargo.toml"  ]]
-          then
-            type='rust'
-          fi
-          manifest="$(find $(dirname "$pathFile") -name 'AndroidManifest.xml' -type f)"
-          name="$type"
-          if [ -n "$manifest" ]
-          then
-            name='android'
-          fi
-          json="$(echo "$json" | jq --arg name "$name" --arg type "$type" --arg file "$pathFile" -rc '.[$name] += [{type: $type, path: $file}]')"
-          modulesJson="$( echo "$modulesJson" | jq --arg module "$name" --arg type "$type" -rc '. += [{"name": $module, "type": $type}]')"
-        done
-        echo "value=$json" >> $GITHUB_OUTPUT
-        echo "modules=$modulesJson" >> $GITHUB_OUTPUT
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MODULES: ${{ steps.modules.outputs.single }}${{ inputs.modules }}
+      with:
+        run: |
+          json='{}'
+          modulesJson='[]'
+          for module in $MODULES
+          do
+            module=$(gh_restore_space '~' "$module")
+            type=''
+            pathFile="$(find "$module" -depth 1 -type f -name 'gradle.properties' -o -name 'pom.xml' -depth 1 -o -name 'package.json' -depth 1 -o -name 'Cargo.toml' -depth 1)"
+            if [[ "$pathFile" = *"gradle.properties" ]]
+            then
+              type='gradle'
+            fi
+            if [[ "$pathFile" = *"pom.xml"  ]]
+            then
+              type='maven'
+            fi
+            if [[ "$pathFile" = *"package.json"  ]]
+            then
+              type='node'
+            fi
+            if [[ "$pathFile" = *"Cargo.toml"  ]]
+            then
+              type='rust'
+            fi
+            manifest="$(find "$(dirname "$pathFile")" -name 'AndroidManifest.xml' -type f)"
+            name="$type"
+            if [ -n "$manifest" ]
+            then
+              name='android'
+            fi
+            json="$(echo "$json" | jq --arg name "$name" --arg type "$type" --arg file "$pathFile" -rc '.[$name] += [{type: $type, path: $file}]')"
+            modulesJson="$( echo "$modulesJson" | jq --arg module "$name" --arg type "$type" -rc '. += [{"name": $module, "type": $type}]')"
+          done
+          gh_output value "$json"
+          gh_output modules "$modulesJson"

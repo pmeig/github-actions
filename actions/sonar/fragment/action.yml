@@ -1,0 +1,96 @@
+name: sonar fragment
+description: >
+  write the sonar fragment of ONE module, for the sonar setup actions (rust, gradle, node): a folder
+  <output>/<name>/ holding fragment.properties (paths relative to the repository root, `@fragment@` for the files it
+  carries) and copies of the coverage reports and compiled classes. It is read by actions/sonar/scan.
+  Run from the repository root.
+
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'folder of the module'
+  kind:
+    required: true
+    description: 'kind of module (rust, gradle, node), prefix of the default name'
+  name:
+    default: ''
+    required: false
+    description: 'fragment name, default <kind>-<workspace>'
+  output:
+    default: 'sonar-fragments'
+    required: false
+    description: 'folder receiving the fragment <output>/<name>'
+  exclusions:
+    default: ''
+    required: false
+    description: 'sonar.exclusions, relative to workspace, comma or newline separated'
+  coverage-exclusions:
+    default: ''
+    required: false
+    description: 'sonar.coverage.exclusions, relative to workspace, comma or newline separated'
+  entries:
+    default: ''
+    required: false
+    description: >
+      entries separated by spaces (or newlines), each ONE word `<op>:<key>:<value>` (a space is encoded as `~`, see to_entries; the value may hold `:`),
+      paths relative to workspace, e.g. `list:sonar.properties:myProperty=myValue`. Ops: `list` (comma separated paths or
+      patterns, prefixed by the module, merged without duplicate), `value` (written as is), `copy` (file or folder
+      carried in the fragment, a folder under binaries/ and a file under reports/), `lcov` (report carried with its SF
+      paths made relative to the repository root)
+
+outputs:
+  fragment:
+    value: ${{ steps.fragment.outputs.fragment }}
+    description: folder of the fragment, to publish (artifact or cache)
+  name:
+    value: ${{ steps.fragment.outputs.name }}
+    description: fragment name, to list in the input expect of sonar/scan
+  coverage:
+    value: ${{ steps.fragment.outputs.coverage }}
+    description: coverage report path(s) of the fragment, repository-relative, comma separated
+
+runs:
+  using: composite
+  steps:
+    - name: sonar functions
+      id: tools
+      uses: pmeig/github-actions/actions/sonar/tools@main
+    - name: write the fragment
+      id: fragment
+      shell: bash
+      env:
+        TOOLS: ${{ steps.tools.outputs.path }}
+        WORKSPACE: ${{ inputs.workspace }}
+        KIND: ${{ inputs.kind }}
+        NAME: ${{ inputs.name }}
+        OUTPUT: ${{ inputs.output }}
+        EXCLUSIONS: ${{ inputs.exclusions }}
+        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
+        ENTRIES: ${{ inputs.entries }}
+      run: |
+        set -uo pipefail
+        source "$TOOLS"
+
+        fragment_init "${WORKSPACE:-.}" "$KIND" "${NAME:-}" "${OUTPUT:-}"
+
+        # entries: space separated one-word items op:key:value (the value takes the rest, it may hold ':')
+        set -f
+        for entry in $ENTRIES
+        do
+          IFS=: read -r op key value <<< "$entry"
+          key=$(gh_restore_space '~' "$key")
+          value=$(gh_restore_space '~' "$value")
+          case "$op" in
+            list) add_prefixed "$key" "$value" ;;
+            value) add "$key" "$value" ;;
+            copy) carry "$key" "$value" ;;
+            lcov) carry_lcov "$key" "$value" ;;
+            *) sonar_fail "unknown fragment entry: $op $key" ;;
+          esac
+        done
+        set +f
+
+        add_prefixed sonar.exclusions "$EXCLUSIONS"
+        add_prefixed sonar.coverage.exclusions "$COVERAGE_EXCLUSIONS"
+        fragment_write

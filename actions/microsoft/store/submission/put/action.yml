@@ -1,0 +1,159 @@
+name: microsoft store submission put
+description: 'create a draft submission with the package (POST then PUT), upload it, and commit it only when asked'
+inputs:
+  token:
+    required: false
+    default: ''
+    description: 'access token (default: env STORE_TOKEN)'
+  store-id:
+    required: false
+    default: ''
+    description: 'Store product id (default: env STORE_ID)'
+  package:
+    required: true
+    description: 'path or glob of the .msix package(s), one version per submission'
+  commit:
+    required: false
+    default: 'false'
+    description: "'true' or '1' to commit the submission (certification starts), else a draft is left in Partner Center"
+  api-url:
+    required: false
+    default: 'https://manage.devcenter.microsoft.com/v1.0/my/applications'
+    description: 'Partner Center API address'
+  poll-seconds:
+    required: false
+    default: '15'
+    description: 'seconds between two status polls after commit (40 polls max)'
+
+outputs:
+  result:
+    description: 'draft | submitted'
+    value: ${{ steps.status.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: create submission
+      id: create
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        method: POST
+        path: /submissions
+        api-url: ${{ inputs.api-url }}
+    - name: prepare submission
+      id: prepare
+      shell: bash
+      env:
+        SUBMISSION: ${{ steps.create.outputs.body }}
+        PACKAGE: ${{ inputs.package }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+      run: |
+        shopt -s nullglob
+        # shellcheck disable=SC2086
+        files=($PACKAGE)
+        id=$(echo "$SUBMISSION" | jq -r '.id')
+        upload_url=$(echo "$SUBMISSION" | jq -r '.fileUploadUrl')
+        echo "::add-mask::$upload_url"
+        echo "draft submission $id created for $STORE_ID"
+        names=$(for file in "${files[@]}"; do basename "$file"; done | jq -R . | jq -sc .)
+        echo "$SUBMISSION" | jq --argjson names "$names" '
+          .applicationPackages = ([.applicationPackages[]? | .fileStatus = "PendingDelete"]
+            + [$names[] | {fileName: ., fileStatus: "PendingUpload", minimumDirectXVersion: "None", minimumSystemRam: "None"}])' > "$RUNNER_TEMP/submission.body.tmp"
+        {
+          echo "id=$id"
+          echo "upload-url=$upload_url"
+        } >> "$GITHUB_OUTPUT"
+    - name: update submission
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        method: PUT
+        path: /submissions/${{ steps.prepare.outputs.id }}
+        body-file: ${{ runner.temp }}/submission.body.tmp
+        api-url: ${{ inputs.api-url }}
+    - name: zip and upload package
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        UPLOAD_URL: ${{ steps.prepare.outputs.upload-url }}
+      run: |
+        rm -f "$RUNNER_TEMP/submission.body.tmp"
+        shopt -s nullglob
+        # shellcheck disable=SC2086
+        files=($PACKAGE)
+        archive="$PWD/store-package.tmp.zip"
+        rm -f "$archive"
+        # stored, no compression: the package is already compressed
+        # the pmeig runner images alias `zip` to a tar.gz writer: only Info-ZIP is a real zip
+        if command -v python3 > /dev/null
+        then
+          python3 - "$archive" "${files[@]}" <<'PY'
+        import sys, os, zipfile
+        with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+            for f in sys.argv[2:]:
+                z.write(f, os.path.basename(f))
+        PY
+        elif zip -v 2> /dev/null | grep -q 'Info-ZIP'
+        then
+          zip -0 -j -q "$archive" "${files[@]}"
+        else
+          echo "::error::no zip tool: python3 or Info-ZIP zip is required on the runner"
+          exit 1
+        fi
+        status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H 'x-ms-blob-type: BlockBlob' --data-binary @"$archive" "$UPLOAD_URL")
+        size=$(wc -c < "$archive")
+        rm -f "$archive"
+        if [ "${status:0:1}" != 2 ]
+        then
+          echo "::error::package upload refused (HTTP $status)"
+          exit 1
+        fi
+        echo "uploaded (${size} bytes)"
+    - name: commit submission
+      id: commit
+      if: ${{ inputs.commit == 'true' || inputs.commit == '1' }}
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        method: POST
+        path: /submissions/${{ steps.prepare.outputs.id }}/commit
+        api-url: ${{ inputs.api-url }}
+    - name: poll status
+      id: status
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+        TOKEN: ${{ inputs.token || env.STORE_TOKEN }}
+        SUBMISSION_ID: ${{ steps.prepare.outputs.id }}
+        COMMIT: ${{ inputs.commit }}
+        POLL: ${{ inputs.poll-seconds }}
+      run: |
+        if [ "$COMMIT" != true ] && [ "$COMMIT" != 1 ]
+        then
+          echo "DRAFT left in Partner Center (submission $SUBMISSION_ID, not committed): the owner reviews it and submits it there"
+          echo "result=draft" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        base="$API_URL/$STORE_ID/submissions/$SUBMISSION_ID"
+        status=CommitStarted
+        i=0
+        while [ "$i" -lt 40 ] && [ "$status" = CommitStarted ]
+        do
+          sleep "$POLL"
+          status=$(curl -sS -f -H "Authorization: Bearer $TOKEN" "$base/status" | jq -r '.status')
+          i=$((i + 1))
+        done
+        echo "submission $SUBMISSION_ID status: $status"
+        # a submission already over never reached certification: fail, so that nothing is released
+        case " Canceled CommitFailed PreProcessingFailed CertificationFailed ReleaseFailed PublishFailed " in
+          *" $status "*)
+            echo "::error::the Store refused the submission (status $status): see Partner Center for the validation errors"
+            exit 1
+            ;;
+        esac
+        echo "result=submitted" >> "$GITHUB_OUTPUT"

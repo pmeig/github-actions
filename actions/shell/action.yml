@@ -1,0 +1,35 @@
+name: shell runner
+description: apply source over list of file .sh
+
+inputs:
+  sources:
+    default: ''
+    required: false
+    description: all files .sh do you want sources
+  run:
+    required: true
+    description: your script
+  workspace:
+    description: path to execute script
+    default: '.'
+    required: false
+
+outputs:
+  json:
+    description: JSON object of every key=value written to GITHUB_OUTPUT by the script (read with fromJSON)
+    value: ${{ steps.execute.outputs.json }}
+  single:
+    description: last output save
+    value: ${{ steps.execute.outputs.single }}
+
+
+runs:
+  using: composite
+  steps:
+    - name: execute
+      id: execute
+      uses: pmeig/github-actions/actions/shell/execute@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        sources: ${{ github.action_path }}/github/github.sh ${{ inputs.sources }}
+        run: ${{ inputs.run }}

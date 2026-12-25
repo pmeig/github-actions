@@ -82,9 +82,9 @@ runs:
         standalone: true
     - name: Install yarn
       if: ${{ steps.manager.outputs.value == 'yarn' }}
-      shell: bash
-      run: |
-        npm i -g yarn
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: npm i -g yarn
     # no GitHub Actions cache unless the input `cache` is 'true'. `package-manager-cache: false` only stops the
     # automatic cache of setup-node (packageManager field of the root package.json), not an explicit `cache`.
     # The cache of setup-node needs a lockfile ("Some specified paths were not resolved, unable to cache
@@ -96,62 +96,77 @@ runs:
         package-manager-cache: false
         cache: ${{ inputs.cache == 'true' && steps.manager.outputs.lockfile != '' && steps.manager.outputs.value || '' }}
         cache-dependency-path: ${{ inputs.cache == 'true' && steps.manager.outputs.lockfile || '' }}
-    - name: remote
-      shell: bash
+    - name: remote registry
       if: ${{ inputs.remote-token != '' }}
-      run: |
-        ${{ steps.manager.outputs.value }} config set registry=https://registry.npmjs.org/
-        if [ -n "${{ inputs.remote-user }}" ]
-        then
-          export AUTH_REMOTE=$(echo -n ${{ inputs.remote-user }}:${{ inputs.remote-token }} | base64 -w0)
-          echo "//registry.npmjs.org/:_auth=$AUTH_REMOTE" >> ~/.npmrc
-        else
-          echo "//registry.npmjs.org/:_authToken=${{ inputs.remote-token }}" >> ~/.npmrc
-        fi
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: ${{ steps.manager.outputs.value }} config set registry=https://registry.npmjs.org/
+    - name: remote credentials
+      if: ${{ inputs.remote-token != '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        REMOTE_USER: ${{ inputs.remote-user }}
+        REMOTE_TOKEN: ${{ inputs.remote-token }}
+      with:
+        run: |
+          if [ -n "$REMOTE_USER" ]
+          then
+            AUTH_REMOTE=$(echo -n "$REMOTE_USER:$REMOTE_TOKEN" | base64 -w0)
+            echo "//registry.npmjs.org/:_auth=$AUTH_REMOTE" >> ~/.npmrc
+          else
+            echo "//registry.npmjs.org/:_authToken=$REMOTE_TOKEN" >> ~/.npmrc
+          fi
 
-    - shell: bash
-      name: artifactory settings
+    - name: artifactory registry
       if: ${{ inputs.artifactory-user != '' && inputs.artifactory-password != '' }}
-      run: |
-        export AUTH=$(echo -n ${{ inputs.artifactory-user }}:${{ inputs.artifactory-password }} | base64 -w0)
-        ${{ steps.manager.outputs.value }} config set @pmeig:registry=${{ inputs.artifactory-url }}/artifactory/
-        {
-          echo //${{ inputs.artifactory-url }}/artifactory/npm-snapshots-local:_auth=${AUTH}
-          echo //${{ inputs.artifactory-url }}/artifactory/npm-releases-local:_auth=${AUTH}
-          echo //${{ inputs.artifactory-url }}/artifactory/node:_auth=${AUTH}
-        } >> ~/.npmrc
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: ${{ steps.manager.outputs.value }} config set @pmeig:registry=${{ inputs.artifactory-url }}/artifactory/
+    - name: artifactory credentials
+      if: ${{ inputs.artifactory-user != '' && inputs.artifactory-password != '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        ARTIFACTORY_USER: ${{ inputs.artifactory-user }}
+        ARTIFACTORY_PASSWORD: ${{ inputs.artifactory-password }}
+        ARTIFACTORY_URL: ${{ inputs.artifactory-url }}
+      with:
+        run: |
+          AUTH=$(echo -n "$ARTIFACTORY_USER:$ARTIFACTORY_PASSWORD" | base64 -w0)
+          {
+            echo "//$ARTIFACTORY_URL/artifactory/npm-snapshots-local:_auth=${AUTH}"
+            echo "//$ARTIFACTORY_URL/artifactory/npm-releases-local:_auth=${AUTH}"
+            echo "//$ARTIFACTORY_URL/artifactory/node:_auth=${AUTH}"
+          } >> ~/.npmrc
 
     - name: cache key
       id: modules-key
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' }}
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PREFIX: node-modules|${{ runner.os }}|${{ runner.arch }}|${{ steps.manager.outputs.value }}|node-${{ inputs.version || steps.engines.outputs.value || '24' }}|${{ inputs.workspace }}|
         HASH: ${{ hashFiles(steps.manager.outputs.lockfile) }}
-      run: |
-        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
-        echo "key=$PREFIX$HASH" >> "$GITHUB_OUTPUT"
+      with:
+        run: |
+          gh_output 'prefix' "$PREFIX"
+          gh_output 'key' "$PREFIX$HASH"
     # pull request events only read; the other events write, then keep one entry of this prefix on their ref
     - name: restore cache
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache/restore@v5
       with:
-        key: ${{ steps.modules-key.outputs.key }}
-        restore-keys: ${{ steps.modules-key.outputs.prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}
+        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
         path: ${{ inputs.workspace }}/node_modules
     - name: apply cache
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && !startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache@v5
       with:
-        key: ${{ steps.modules-key.outputs.key }}
-        restore-keys: ${{ steps.modules-key.outputs.prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}
+        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
         path: ${{ inputs.workspace }}/node_modules
     - name: delete the older caches of this ref
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && !startsWith(github.event_name, 'pull_request') }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-        CACHE_PREFIX: ${{ steps.modules-key.outputs.prefix }}
-        CACHE_KEY: ${{ steps.modules-key.outputs.key }}
-      run: bash '${{ github.action_path }}/../../cache/prune.sh'
+      uses: pmeig/github-actions/actions/cache/prune@main
+      with:
+        prefix: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}

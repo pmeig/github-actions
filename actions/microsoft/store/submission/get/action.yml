@@ -1,0 +1,174 @@
+name: microsoft store submission get
+description: 'read the Store product and its submissions: replaces a failed pending submission, tells whether a new package can be submitted'
+inputs:
+  token:
+    required: false
+    default: ''
+    description: 'access token (default: env STORE_TOKEN)'
+  store-id:
+    required: false
+    default: ''
+    description: 'Store product id (default: env STORE_ID)'
+  package:
+    required: true
+    description: 'path or glob of the .msix package(s), one version per submission'
+  auto:
+    required: false
+    default: 'true'
+    description: "'true' or '1': a pending submission, a product without published submission or a package not newer than the published one skips with a warning instead of failing"
+  api-url:
+    required: false
+    default: 'https://manage.devcenter.microsoft.com/v1.0/my/applications'
+    description: 'Partner Center API address'
+
+outputs:
+  result:
+    description: 'empty when a new package can be submitted, else pending | no-published | not-newer'
+    value: ${{ steps.final.outputs.result || steps.previous.outputs.result || steps.decide.outputs.result }}
+  previous:
+    description: 'status of the refused/failed submission that was deleted (empty otherwise)'
+    value: ${{ steps.previous.outputs.previous }}
+
+runs:
+  using: composite
+  steps:
+    - name: store functions
+      id: tools
+      uses: pmeig/github-actions/actions/microsoft/store/tools@main
+    - name: get product
+      id: app
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        api-url: ${{ inputs.api-url }}
+    - name: get pending status
+      id: pending
+      if: ${{ fromJSON(steps.app.outputs.body).pendingApplicationSubmission.id != null }}
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        path: /submissions/${{ fromJSON(steps.app.outputs.body).pendingApplicationSubmission.id }}/status
+        fail: 'false'
+        api-url: ${{ inputs.api-url }}
+    - name: decide on pending submission
+      id: decide
+      shell: bash
+      env:
+        TOOLS: ${{ steps.tools.outputs.path }}
+        AUTO: ${{ inputs.auto }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+        APP: ${{ steps.app.outputs.body }}
+        PENDING_BODY: ${{ steps.pending.outputs.body }}
+      run: |
+        source "$TOOLS"
+        over='Canceled CommitFailed PreProcessingFailed CertificationFailed ReleaseFailed PublishFailed'
+        pending=$(echo "$APP" | jq -r '.pendingApplicationSubmission.id // empty')
+        published=$(echo "$APP" | jq -r '.lastPublishedApplicationSubmission.id // empty')
+        state=$(echo "$PENDING_BODY" | jq -r '.status // empty' 2> /dev/null || true)
+        {
+          echo "pending=$pending"
+          echo "published=$published"
+          echo "state=$state"
+        } >> "$GITHUB_OUTPUT"
+        if [ -n "$pending" ]
+        then
+          # the first submission of a product is the owner's: never delete the pending one of a product without published submission
+          if [[ " $over " != *" $state "* ]] || [ -z "$state" ] || [ -z "$published" ]
+          then
+            stop pending "a submission is already pending for $STORE_ID ($pending, status ${state:-unreadable}): finish or delete it in Partner Center first"
+          fi
+          echo "delete=true" >> "$GITHUB_OUTPUT"
+        elif [ -z "$published" ]
+        then
+          stop no-published "$STORE_ID has no published submission: the FIRST submission is made by hand in Partner Center"
+        fi
+    - name: delete failed submission
+      id: delete
+      if: ${{ steps.decide.outputs.delete == 'true' }}
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        method: DELETE
+        path: /submissions/${{ steps.decide.outputs.pending }}
+        fail: 'false'
+        api-url: ${{ inputs.api-url }}
+    - name: get published submission
+      id: published
+      if: ${{ steps.decide.outputs.result == '' && steps.decide.outputs.published != '' && (steps.delete.outputs.code == '' || startsWith(steps.delete.outputs.code, '2')) }}
+      uses: pmeig/github-actions/actions/microsoft/store/api@main
+      with:
+        token: ${{ inputs.token }}
+        store-id: ${{ inputs.store-id }}
+        path: /submissions/${{ steps.decide.outputs.published }}
+        api-url: ${{ inputs.api-url }}
+    - name: report the deleted previous submission
+      id: previous
+      if: ${{ steps.decide.outputs.result == '' && steps.delete.outputs.code != '' }}
+      shell: bash
+      env:
+        TOOLS: ${{ steps.tools.outputs.path }}
+        AUTO: ${{ inputs.auto }}
+        STORE_ID: ${{ inputs.store-id || env.STORE_ID }}
+        PENDING: ${{ steps.decide.outputs.pending }}
+        STATE: ${{ steps.decide.outputs.state }}
+        DELETE_CODE: ${{ steps.delete.outputs.code }}
+      run: |
+        source "$TOOLS"
+        if [ "${DELETE_CODE:0:1}" != 2 ]
+        then
+          stop pending "the previous submission $PENDING of $STORE_ID ended with the status $STATE but could not be deleted"
+        fi
+        echo "previous=$STATE" >> "$GITHUB_OUTPUT"
+        echo "::warning::the previous submission $PENDING of $STORE_ID was refused or failed (status $STATE): it is over, it was deleted and the new package is submitted"
+    - name: check the packages
+      id: packages
+      if: ${{ steps.decide.outputs.result == '' && steps.previous.outputs.result == '' }}
+      shell: bash
+      env:
+        TOOLS: ${{ steps.tools.outputs.path }}
+        PACKAGE: ${{ inputs.package }}
+      run: |
+        source "$TOOLS"
+        shopt -s nullglob
+        # shellcheck disable=SC2086
+        files=($PACKAGE)
+        names=()
+        for file in "${files[@]}"
+        do
+          names+=("$(basename "$file")")
+        done
+        if [ "$(printf '%s\n' "${names[@]}" | sort | uniq -d | wc -l)" -gt 0 ]
+        then
+          echo "::error::two packages with the same name: ${names[*]}"
+          exit 1
+        fi
+        versions=$(for name in "${names[@]}"; do version_of "$name"; echo; done | sort -u | grep -c . || true)
+        if [ "$versions" -gt 1 ]
+        then
+          echo "::error::the packages of one submission must carry one version: ${names[*]}"
+          exit 1
+        fi
+        echo "names=${names[*]}" >> "$GITHUB_OUTPUT"
+        echo "version=$(version_of "${names[0]}")" >> "$GITHUB_OUTPUT"
+    - name: check the version is newer than the published one
+      id: final
+      if: ${{ steps.decide.outputs.result == '' && steps.previous.outputs.result == '' }}
+      shell: bash
+      env:
+        TOOLS: ${{ steps.tools.outputs.path }}
+        AUTO: ${{ inputs.auto }}
+        NAMES: ${{ steps.packages.outputs.names }}
+        MINE: ${{ steps.packages.outputs.version }}
+        PUBLISHED_BODY: ${{ steps.published.outputs.body }}
+      run: |
+        source "$TOOLS"
+        mine=$MINE
+        highest=$(echo "$PUBLISHED_BODY" | jq -r '[.applicationPackages[]?.version // empty] | .[]' \
+          | while read -r v; do version_of "$v"; echo; done | grep . | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n1 || true)
+        if [ -n "$mine" ] && [ -n "$highest" ] && ! newer "$mine" "$highest"
+        then
+          stop not-newer "the package $NAMES ($mine) is not newer than the published version $highest: raise the version of the app to send an update"
+        fi

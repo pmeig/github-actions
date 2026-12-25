@@ -45,97 +45,133 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: install cargo tools
-      shell: bash
+    - name: install cargo-llvm-cov
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: command -v cargo-llvm-cov > /dev/null || cargo install cargo-llvm-cov --locked
+
+    - name: install cargo-audit
+      uses: pmeig/github-actions/actions/shell@main
       env:
         AUDIT: ${{ inputs.audit }}
-      run: |
-        command -v cargo-llvm-cov > /dev/null || cargo install cargo-llvm-cov --locked
-        if [ "$AUDIT" = true ]
-        then
-          command -v cargo-audit > /dev/null || cargo install cargo-audit --locked
-        fi
+      with:
+        run: |
+          if [ "$AUDIT" = true ]
+          then
+            command -v cargo-audit > /dev/null || cargo install cargo-audit --locked
+          fi
 
-    - name: prepare workspace
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+    - name: frontend stub
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FRONTEND_STUB: ${{ inputs.frontend-stub }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          if [ -n "$FRONTEND_STUB" ] && [ ! -f "$FRONTEND_STUB/index.html" ]
+          then
+            mkdir -p "$FRONTEND_STUB"
+            echo '<!doctype html><title>stub</title>' > "$FRONTEND_STUB/index.html"
+          fi
+
+    - name: coverage folder
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        COVERAGE_DIR: ${{ inputs.coverage-dir }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          mkdir -p "$COVERAGE_DIR"
+          rm -f "$COVERAGE_DIR/fmt.patch"
+
+    - name: lockfile
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: '[ -f Cargo.lock ] || cargo generate-lockfile'
+
+    - name: cargo scope
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PACKAGES: ${{ inputs.packages }}
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          scope="--workspace"
+          if [ -n "$PACKAGES" ]
+          then
+            scope=""
+            for package in $PACKAGES
+            do
+              scope="$scope -p $package"
+            done
+          fi
+          gh_set_env 'CARGO_SCOPE' "$scope"
+
+    - name: cargo test features
+      uses: pmeig/github-actions/actions/shell@main
+      env:
         TEST_FEATURES: ${{ inputs.test-features }}
-        FRONTEND_STUB: ${{ inputs.frontend-stub }}
-        COVERAGE_DIR: ${{ inputs.coverage-dir }}
-      run: |
-        if [ -n "$FRONTEND_STUB" ] && [ ! -f "$FRONTEND_STUB/index.html" ]
-        then
-          mkdir -p "$FRONTEND_STUB"
-          echo '<!doctype html><title>stub</title>' > "$FRONTEND_STUB/index.html"
-        fi
-        mkdir -p "$COVERAGE_DIR"
-        rm -f "$COVERAGE_DIR/fmt.patch"
-        [ -f Cargo.lock ] || cargo generate-lockfile
-        scope="--workspace"
-        if [ -n "$PACKAGES" ]
-        then
-          scope=""
-          for package in $PACKAGES
-          do
-            scope="$scope -p $package"
-          done
-        fi
-        echo "CARGO_SCOPE=$scope" >> "$GITHUB_ENV"
-        [ -z "$TEST_FEATURES" ] || echo "CARGO_TEST_FEATURES=--features $TEST_FEATURES" >> "$GITHUB_ENV"
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: '[ -z "$TEST_FEATURES" ] || gh_set_env ''CARGO_TEST_FEATURES'' "--features $TEST_FEATURES"'
 
     - name: format
       id: fmt
       continue-on-error: true
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         COVERAGE_DIR: ${{ inputs.coverage-dir }}
-      run: |
-        if ! cargo fmt --all --check
-        then
-          cargo fmt --all
-          git diff > "$COVERAGE_DIR/fmt.patch"
-          exit 1
-        fi
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: |
+          if ! cargo fmt --all --check
+          then
+            cargo fmt --all
+            git diff > "$COVERAGE_DIR/fmt.patch"
+            exit 1
+          fi
 
     - name: clippy
       id: clippy
       continue-on-error: true
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
-      run: cargo clippy $CARGO_SCOPE --all-targets --all-features -- -D warnings
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: cargo clippy $CARGO_SCOPE --all-targets --all-features -- -D warnings
 
     - name: tests and coverage
       id: tests
       continue-on-error: true
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         COVERAGE_DIR: ${{ inputs.coverage-dir }}
-      run: cargo llvm-cov $CARGO_SCOPE ${CARGO_TEST_FEATURES:-} --lcov --output-path "$COVERAGE_DIR/rust.lcov"
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: cargo llvm-cov $CARGO_SCOPE ${CARGO_TEST_FEATURES:-} --lcov --output-path "$COVERAGE_DIR/rust.lcov"
 
     - name: clippy extra package
       id: extra-clippy
       if: inputs.extra-clippy-package != ''
       continue-on-error: true
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         EXTRA_CLIPPY_PACKAGE: ${{ inputs.extra-clippy-package }}
-      run: cargo clippy -p "$EXTRA_CLIPPY_PACKAGE" --all-targets -- -D warnings
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: cargo clippy -p "$EXTRA_CLIPPY_PACKAGE" --all-targets -- -D warnings
 
     - name: audit
       id: audit
       if: inputs.audit == 'true'
       continue-on-error: true
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
-      run: cargo audit
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: cargo audit
 
     - name: fail on any check
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         OUTCOMES: >-
           fmt=${{ steps.fmt.outcome }}
@@ -143,14 +179,11 @@ runs:
           tests=${{ steps.tests.outcome }}
           extra-clippy=${{ steps.extra-clippy.outcome }}
           audit=${{ steps.audit.outcome }}
-      run: |
-        failed=""
-        for outcome in $OUTCOMES
-        do
-          [ "${outcome#*=}" != failure ] || failed="$failed ${outcome%%=*}"
-        done
-        if [ -n "$failed" ]
-        then
-          echo "::error::failed:$failed"
-          exit 1
-        fi
+      with:
+        run: |
+          failed=""
+          for outcome in $OUTCOMES
+          do
+            [ "${outcome#*=}" != failure ] || failed="$failed ${outcome%%=*}"
+          done
+          [ -z "$failed" ] || gh_fail "failed:$failed"

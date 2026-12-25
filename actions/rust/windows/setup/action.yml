@@ -1,0 +1,29 @@
+name: rust windows setup
+description: >
+  build the two Docker images used to make a Windows program on Linux, from the Dockerfile next to this manifest: the build tools
+  (cargo-xwin, Wine, clippy) and the .msix packer (makemsix). The images are cached by the Docker host.
+  Use rust/windows/build then rust/windows/package after it. The job must run on a runner with Docker
+
+outputs:
+  tools-image:
+    value: ${{ steps.images.outputs.tools }}
+    description: image of the build tools, to give to rust/windows/build
+  msix-image:
+    value: ${{ steps.images.outputs.msix }}
+    description: image of the .msix packer, to give to rust/windows/package
+
+runs:
+  using: composite
+  steps:
+    - name: build the images
+      id: images
+      shell: bash
+      run: |
+        set -euo pipefail
+        # the tag follows the content of the Dockerfile
+        tag=$(sha256sum "$GITHUB_ACTION_PATH/Dockerfile" | cut -c1-12)
+        for target in tools msix
+        do
+          docker build -q -t "rust-windows-$target:$tag" --target "$target" -f "$GITHUB_ACTION_PATH/Dockerfile" "$GITHUB_ACTION_PATH" > /dev/null
+          echo "$target=rust-windows-$target:$tag" >> "$GITHUB_OUTPUT"
+        done

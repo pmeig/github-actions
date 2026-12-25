@@ -24,7 +24,7 @@ inputs:
 
 outputs:
   value:
-    value: ${{ steps.result.outputs.value }}
+    value: ${{ steps.result.outputs.single }}
     description: java version found; empty when none (a value with a placeholder like ${java.version} is ignored)
 
 runs:
@@ -33,50 +33,28 @@ runs:
     - name: gradle or properties file
       id: gradle
       if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'gradle/gradle-daemon-jvm.properties') != '' }}
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         FILE: ${{ inputs.file || 'gradle/gradle-daemon-jvm.properties' }}
         KEY: ${{ inputs.key || 'toolchainVersion' }}
-      run: |
-        # no match is not an error (bash -e -o pipefail)
-        value=$(tr -d '\r' < "$FILE" | awk -v key="$KEY" '
-          { line = $0; sub(/^[[:space:]]+/, "", line) }
-          line ~ /^[#!]/ { next }
-          index(line, key) == 1 {
-            rest = substr(line, length(key) + 1)
-            if (rest ~ /^[[:space:]]*[=:]/) {
-              sub(/^[[:space:]]*[=:][[:space:]]*/, "", rest)
-              sub(/[[:space:]]+$/, "", rest)
-              print rest
-              exit
-            }
-          }' || true)
-        [[ "$value" != *'${'* ]] || value=''
-        echo "value=$value" >> "$GITHUB_OUTPUT"
+      with:
+        workspace: ${{ inputs.workspace }}
+        sources: ${{ github.action_path }}/version.sh
+        run: |
+          value=$(property_value)
+          gh_output 'value' "$(ignore_placeholder "$value")"
     - name: pom.xml
       id: pom
       if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'pom.xml') != '' }}
-      shell: bash
-      working-directory: ${{ inputs.workspace }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         FILE: ${{ inputs.file || 'pom.xml' }}
         KEY: ${{ inputs.key }}
-      run: |
-        tag() { # <name>
-          tr -d '\r\n' < "$FILE" | sed -nE "s#.*<$1>[[:space:]]*([^<[:space:]]*)[[:space:]]*</$1>.*#\1#p" | head -1 || true
-        }
-        value=''
-        for name in ${KEY:-java.version maven.compiler.release maven.release maven.compiler.source}
-        do
-          candidate=$(tag "$name")
-          if [ -n "$candidate" ] && [[ "$candidate" != *'${'* ]]
-          then
-            value=$candidate
-            break
-          fi
-        done
-        echo "value=$value" >> "$GITHUB_OUTPUT"
+      with:
+        workspace: ${{ inputs.workspace }}
+        sources: ${{ github.action_path }}/version.sh
+        run: |
+          gh_output 'value' "$(pom_value)"
     - name: maven.compiler.release
       id: release
       if: ${{ inputs.evaluate == 'true' && hashFiles(inputs.file) != '' }}
@@ -93,19 +71,12 @@ runs:
         expression: maven.compiler.source
     - name: result
       id: result
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        GRADLE: ${{ steps.gradle.outputs.value }}
-        POM: ${{ steps.pom.outputs.value }}
+        GRADLE: ${{ steps.gradle.outputs.single }}
+        POM: ${{ steps.pom.outputs.single }}
         RELEASE: ${{ steps.release.outputs.value }}
         SOURCE: ${{ steps.source.outputs.value }}
-      run: |
-        for candidate in "$GRADLE" "$POM" "$RELEASE" "$SOURCE"
-        do
-          if [[ "$candidate" =~ ^[0-9]+(\.[0-9]+)*$ ]]
-          then
-            echo "value=$candidate" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-        done
-        echo "value=" >> "$GITHUB_OUTPUT"
+      with:
+        sources: ${{ github.action_path }}/version.sh
+        run: gh_output 'value' "$(first_version "$GRADLE" "$POM" "$RELEASE" "$SOURCE")"

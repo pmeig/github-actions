@@ -59,18 +59,208 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: gradle sonar fragment
-      id: fragment
-      shell: bash
+    - name: modules
+      id: modules
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.modules }}
+    - name: source sets
+      id: source-sets
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.source-sets }}
+    - name: reports
+      id: reports
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.report }}
+    - name: binaries
+      id: binaries
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.binaries }}
+    - name: test binaries
+      id: test-binaries
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.test-binaries }}
+    - name: sonar functions
+      id: tools
+      uses: pmeig/github-actions/actions/sonar/tools@main
+    - name: gradle modules
+      id: gradle-modules
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MODULES: ${{ steps.modules.outputs.items }}
+        WORKSPACE: ${{ inputs.workspace }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          modules=$MODULES
+          if [ -z "$modules" ]
+          then
+            modules=$(gh_list "$(find . \( -name build -o -name .gradle -o -name node_modules \) -prune -o -type d \( -path '*/src/main' -o -path '*/src/test' \) -print |
+              sed 's#^\./##; s#/\{0,1\}src/[a-z]*$##; s#^$#.#' | LC_ALL=C sort -u)") || exit 1
+          fi
+          [ -n "$modules" ] || sonar_fail "no gradle module with sources in $WORKSPACE"
+          gh_output 'modules' "$modules"
+
+    - name: gradle sonar sources entries from modules
+      id: sources-entries
+      uses: pmeig/github-actions/actions/shell@main
+      if: ${{ steps.gradle-modules.outputs.single != '' }}
+      env:
+        SOURCE_SETS: ${{ steps.source-sets.outputs.items }}
+        MODULES: ${{ steps.gradle-modules.outputs.single }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          set -f
+          sets=${SOURCE_SETS:-main}
+          for module in $MODULES
+          do
+            module=$(gh_restore_space '~' "$module")
+            m=''
+            [ "$module" = . ] || m="$module/"
+            for language in kotlin java
+            do
+              for set in $sets
+              do
+                set=$(gh_restore_space '~' "$set")
+                [ ! -d "${m}src/$set/$language" ] || to_entries 'list' 'sonar.sources' "${m}src/$set/$language"
+              done
+              if [ -d "${m}src/test/$language" ]
+              then
+                to_entries 'list' 'sonar.tests' "${m}src/test/$language"
+                to_entries 'list' 'sonar.test.inclusions' "${m}src/test/$language/**"
+                to_entries 'list' 'sonar.cpd.exclusions' "${m}src/test/$language/**"
+              fi
+            done
+          done
+          set +f
+          gh_output 'entries' "$entries"
+
+    - name: gradle sonar binaries entries from modules
+      id: modules-binaries
+      uses: pmeig/github-actions/actions/shell@main
+      if: ${{ steps.gradle-modules.outputs.single != '' && steps.binaries.outputs.items == '' }}
+      env:
+        MODULES: ${{ steps.gradle-modules.outputs.single }}
+      with:
+        sources: '${{ steps.tools.outputs.path }} ${{ github.action_path }}/../tools.sh'
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          for module in $MODULES
+          do
+            module=$(gh_restore_space '~' "$module")
+            m=''
+            [ "$module" = . ] || m="$module/"
+            build="${m}build"
+            binaries sonar.java.binaries "$build/classes/kotlin/main" "$build/classes/java/main" \
+              "$build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes" "$build/tmp/kotlin-classes/debug" \
+              "$build"/intermediates/javac/debug/*/classes
+            binaries sonar.java.test.binaries "$build/classes/kotlin/test" "$build/classes/java/test" \
+              "$build/intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes" "$build/tmp/kotlin-classes/debugUnitTest"
+          done
+          gh_output 'entries' "$entries"
+
+    - name: gradle jacoco reports of modules
+      id: jacoco-reports
+      uses: pmeig/github-actions/actions/shell@main
+      if: ${{ steps.gradle-modules.outputs.single != '' && inputs.report == '' }}
+      env:
+        MODULES: ${{ steps.gradle-modules.outputs.single }}
+        WORKSPACE: ${{ inputs.workspace }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          found=''
+          set -f
+          for module in $MODULES
+          do
+            module=$(gh_restore_space '~' "$module")
+            m=''
+            [ "$module" = . ] || m="$module/"
+            tests=false
+            [ ! -d "${m}src/test/kotlin" ] && [ ! -d "${m}src/test/java" ] || tests=true
+            build="${m}build"
+            own=''
+            if [ -d "$build/reports/jacoco" ]
+            then
+              own=$(gh_list "$(find "$build/reports/jacoco" -name '*.xml' | LC_ALL=C sort)") || exit 1
+            fi
+            [ -n "$own" ] || [ "$tests" = false ] || sonar_fail "no jacoco XML report under $WORKSPACE/$build/reports/jacoco (input report, 'none' for a build without coverage)"
+            found+=" $own"
+          done
+          gh_output 'found' "$found"
+
+    - name: gradle sonar binaries entries
+      id: binaries-entries
+      uses: pmeig/github-actions/actions/shell@main
+      if: ${{ steps.binaries.outputs.items != '' }}
       env:
         WORKSPACE: ${{ inputs.workspace }}
-        NAME: ${{ inputs.name }}
-        OUTPUT: ${{ inputs.output }}
-        MODULES: ${{ inputs.modules }}
-        SOURCE_SETS: ${{ inputs.source-sets }}
+        BINARIES: ${{ steps.binaries.outputs.items }}
+        TEST_BINARIES: ${{ steps.test-binaries.outputs.items }}
+      with:
+        sources: '${{ steps.tools.outputs.path }} ${{ github.action_path }}/../tools.sh'
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          set -f
+          for folder in $BINARIES
+          do
+            folder=$(gh_restore_space '~' "$folder")
+            [ -d "$folder" ] || sonar_fail "compiled classes missing: $WORKSPACE/$folder"
+            binaries sonar.java.binaries "$folder"
+          done
+          for folder in $TEST_BINARIES
+          do
+            folder=$(gh_restore_space '~' "$folder")
+            binaries sonar.java.test.binaries "$folder"
+          done
+          set +f
+          gh_output 'entries' "$entries"
+
+    - name: gradle sonar coverage entries
+      id: entries
+      uses: pmeig/github-actions/actions/shell@main
+      if: ${{ inputs.report != 'none' }}
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        FOUND: ${{ steps.jacoco-reports.outputs.single }}
         REPORT: ${{ inputs.report }}
-        BINARIES: ${{ inputs.binaries }}
-        TEST_BINARIES: ${{ inputs.test-binaries }}
-        EXCLUSIONS: ${{ inputs.exclusions }}
-        COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
-      run: bash "$GITHUB_ACTION_PATH/setup.sh"
+        REPORTS: ${{ steps.reports.outputs.items }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        workspace: ${{ inputs.workspace }}
+        run: |
+          entries=''
+          found=$FOUND
+          [ -z "$REPORT" ] || found=$REPORTS
+          set -f
+          for report in $found
+          do
+            report=$(gh_restore_space '~' "$report")
+            [ -f "$report" ] || sonar_fail "coverage report missing: $WORKSPACE/$report"
+            to_entries 'copy' 'sonar.coverage.jacoco.xmlReportPaths' "$report"
+          done
+          set +f
+          gh_output 'entries' "$entries"
+
+    - name: gradle sonar fragment
+      id: fragment
+      uses: pmeig/github-actions/actions/sonar/fragment@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        kind: gradle
+        name: ${{ inputs.name }}
+        output: ${{ inputs.output }}
+        exclusions: ${{ inputs.exclusions }}
+        coverage-exclusions: ${{ inputs.coverage-exclusions }}
+        entries: "${{ steps.entries.outputs.single }}${{ steps.binaries-entries.outputs.single }}${{ steps.sources-entries.outputs.single }}${{ steps.modules-binaries.outputs.single }}"

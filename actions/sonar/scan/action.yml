@@ -61,8 +61,8 @@ inputs:
 
 outputs:
   reports:
-    value: ${{ steps.assemble.outputs.reports }}
-    description: 'the reports of an assembled scan, one property=path per line (empty without fragment nor coverage input)'
+    value: ${{ steps.reports.outputs.json && fromJSON(steps.reports.outputs.json).reports || '' }}
+    description: 'the reports of an assembled scan, one word `property=path` per item, on one line separated by spaces, read back with `for item in $REPORTS` then `gh_restore_space` (a space in a path is encoded as `~`; empty without fragment nor coverage input)'
 
 runs:
   using: composite
@@ -73,31 +73,205 @@ runs:
       with:
         pattern: ${{ inputs.artifacts }}*
         path: ${{ inputs.fragments }}
-    - name: assemble the fragments
-      id: assemble
-      shell: bash
+    - name: expected fragments
+      id: expect
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.expect }}
+    - name: jacoco coverage
+      id: jacoco
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.jacoco-coverage }}
+    - name: javascript coverage
+      id: javascript
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.javascript-coverage }}
+    - name: rust coverage
+      id: rust
+      uses: pmeig/github-actions/actions/sonar/items@main
+      with:
+        list: ${{ inputs.rust-coverage }}
+    - name: sonar functions
+      id: tools
+      uses: pmeig/github-actions/actions/sonar/tools@main
+    - name: find the fragments
+      id: collect
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FRAGMENTS: ${{ inputs.fragments }}
+        EXPECT: ${{ steps.expect.outputs.items }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        run: |
+          set -uo pipefail
+          # The fragments found under FRAGMENTS, each one named, unique, and every expected one there.
+
+          fragments=${FRAGMENTS:-sonar-fragments}
+
+          files=()
+          if [ -d "$fragments" ]
+          then
+            while IFS= read -r file; do files+=("$file"); done < <(find "$fragments" -name fragment.properties | LC_ALL=C sort)
+          fi
+
+          declare -A found=()
+          for file in "${files[@]}"
+          do
+            name=$(sed -n '1s/^# sonar fragment name=//p' "$file" | tr -d '\r')
+            [ -n "$name" ] || sonar_fail "not a sonar fragment: $file"
+            [ -z "${found[$name]+x}" ] || sonar_fail "fragment '$name' is there twice: ${found[$name]} and $file"
+            found[$name]=$file
+            echo "sonar fragment: $name ($file)"
+          done
+          set -f
+          for name in ${EXPECT:-}
+          do
+            name=$(gh_restore_space '~' "$name")
+            [ -n "${found[$name]+x}" ] || sonar_fail "expected fragment missing: $name"
+          done
+          set +f
+          files_list=$(gh_list "$(printf '%s\n' "${files[@]}")") || exit 1
+          gh_output files "$files_list"
+    - name: prepare the properties file
+      id: prepare
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PROPERTIES: ${{ inputs.properties }}
         FRAGMENTS: ${{ inputs.fragments }}
-        EXPECT: ${{ inputs.expect }}
+        FILES: ${{ fromJSON(steps.collect.outputs.json).files }}
         KEY: ${{ inputs.key }}
-        JACOCO_COVERAGE: ${{ inputs.jacoco-coverage }}
-        JAVASCRIPT_COVERAGE: ${{ inputs.javascript-coverage }}
-        RUST_COVERAGE: ${{ inputs.rust-coverage }}
-      run: bash "$GITHUB_ACTION_PATH/assemble.sh"
+        JACOCO_COVERAGE: ${{ steps.jacoco.outputs.csv }}
+        JAVASCRIPT_COVERAGE: ${{ steps.javascript.outputs.csv }}
+        RUST_COVERAGE: ${{ steps.rust.outputs.csv }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        run: |
+          set -uo pipefail
+          # Decides whether to assemble: with no fragment and no coverage input the configuration is scanned as is. Else
+          # PROPERTIES is created when missing. JACOCO_COVERAGE, JAVASCRIPT_COVERAGE, RUST_COVERAGE: coverage outputs of
+          # setups without a fragment (comma lists, repository-relative).
+
+          properties=${PROPERTIES:-sonar-project.properties}
+          fragments=${FRAGMENTS:-sonar-fragments}
+
+          extra=()
+          for pair in "sonar.coverage.jacoco.xmlReportPaths=${JACOCO_COVERAGE:-}" "sonar.javascript.lcov.reportPaths=${JAVASCRIPT_COVERAGE:-}" \
+            "sonar.rust.lcov.reportPaths=${RUST_COVERAGE:-}"
+          do
+            [ -z "${pair#*=}" ] || extra+=("$pair")
+          done
+          if [ -z "$FILES" ] && [ "${#extra[@]}" -eq 0 ]
+          then
+            echo "no fragment under $fragments, no coverage input: configuration scanned as is"
+            exit 0
+          fi
+          mkdir -p "$(dirname "$properties")"
+          base=$(realpath "$(dirname "$properties")")
+          if [ ! -f "$properties" ]
+          then
+            key=${KEY:-${GITHUB_REPOSITORY:-}}
+            key=${key#*/}
+            [ -n "$key" ] || sonar_fail "no $properties and no input key"
+            printf 'sonar.projectKey=%s\nsonar.projectName=%s\nsonar.sourceEncoding=UTF-8\n' "$key" "$key" > "$properties"
+          fi
+
+          # fragment paths are relative to the root, sonar reads them from the folder of the properties file
+          [ "$base" = "$(pwd -P)" ] || sonar_fail "with fragments, the properties file must be at the repository root: $properties"
+          echo "assembled=true" >> "$GITHUB_OUTPUT"
+          extra_list=$(gh_list "$(printf '%s\n' "${extra[@]}")") || exit 1
+          gh_output extra "$extra_list"
+    - name: read the fragments
+      id: merged
+      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+        FILES: ${{ fromJSON(steps.collect.outputs.json).files }}
+        EXTRA: ${{ fromJSON(steps.prepare.outputs.json).extra }}
+      with:
+        run: |
+          set -uo pipefail
+          properties=${PROPERTIES:-sonar-project.properties}
+          base=$(realpath "$(dirname "$properties")")
+          merged="$RUNNER_TEMP/sonar-merged.properties"
+          : > "$merged"
+          set -f
+          for file in $FILES
+          do
+            file=$(gh_restore_space '~' "$file")
+            dir=$(realpath --relative-to="$base" "$(dirname "$file")")
+            tr -d '\r' < "$file" | DIR="$dir" awk '!/^#/ { while ((i = index($0, "@fragment@")) > 0) $0 = substr($0, 1, i - 1) ENVIRON["DIR"] substr($0, i + 10); print }' >> "$merged"
+          done
+          for item in $EXTRA
+          do
+            item=$(gh_restore_space '~' "$item")
+            printf '%s\n' "$item" >> "$merged"
+          done
+          set +f
+          gh_output 'path' "$merged"
+    - name: merge the fragments into the properties file
+      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+        FRAGMENTS: ${{ inputs.fragments }}
+        MERGED: ${{ steps.merged.outputs.single }}
+      with:
+        sources: ${{ github.action_path }}/merge.sh
+        run: |
+          set -uo pipefail
+          properties=${PROPERTIES:-sonar-project.properties}
+          result="$RUNNER_TEMP/sonar-result.properties"
+          merge_properties "$properties" "$MERGED" "${FRAGMENTS:-sonar-fragments}" > "$result"
+          cat "$result" > "$properties"
+          rm -f "$result" "$MERGED"
+          cat "$properties"
+    - name: list the reports
+      id: reports
+      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        run: |
+          properties=${PROPERTIES:-sonar-project.properties}
+          # the reports of the single scan, one `property=path` per item (one word per item, flattened with gh_list, a space is encoded as `~`; the properties file holds them as comma lists)
+          reports=$(sed -n -E 's/^(sonar\.[A-Za-z0-9.]*[rR]eportPaths?)=(.*)$/\1 \2/p' "$properties" |
+            awk '{ key = $1; sub(/^[^ ]+ /, ""); n = split($0, part, ","); for (i = 1; i <= n; i++) print key "=" part[i] }')
+          echo "::group::reports"
+          echo "$reports"
+          echo "::endgroup::"
+          reports_list=$(gh_list "$reports") || exit 1
+          gh_output reports "$reports_list"
     - name: node available
       id: node
-      shell: bash
-      run: |
-        command -v npx > /dev/null || echo "missing=true" >> "$GITHUB_OUTPUT"
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: command -v npx > /dev/null || gh_output 'missing' 'true'
     - name: node for the scanner
-      if: ${{ steps.node.outputs.missing == 'true' }}
+      if: ${{ steps.node.outputs.single == 'true' }}
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: '24'
         package-manager-cache: false
+    - name: check the declared reports
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PROPERTIES: ${{ inputs.properties }}
+      with:
+        sources: ${{ steps.tools.outputs.path }} ${{ github.action_path }}/report.sh
+        run: |
+          set -uo pipefail
+          properties=${PROPERTIES:-sonar-project.properties}
+          [ -f "$properties" ] || sonar_fail "not found: $properties"
+          cd "$(dirname "$properties")"
+          mapfile -t missing < <(missing_reports "$(basename "$properties")")
+          [ "${#missing[@]}" -eq 0 ] || sonar_fail "declared reports missing: ${missing[*]}"
     - name: scan
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PROPERTIES: ${{ inputs.properties }}
         HOST: ${{ inputs.host }}
@@ -105,5 +279,21 @@ runs:
         VERSION: ${{ inputs.version }}
         BRANCH: ${{ inputs.branch }}
         WAIT: ${{ inputs.quality }}
-      run: bash "$GITHUB_ACTION_PATH/scan.sh"
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        run: |
+          set -uo pipefail
+          # TOKEN, else SONAR_TOKEN.
+          properties=${PROPERTIES:-sonar-project.properties}
+          export SONAR_HOST_URL=${HOST:-${SONAR_HOST_URL:-http://sonar:9000}}
+          [ -z "${TOKEN:-}" ] || SONAR_TOKEN=$TOKEN
+          [ -n "${SONAR_TOKEN:-}" ] || sonar_fail "no token: input token or env SONAR_TOKEN"
+          export SONAR_TOKEN
+          cd "$(dirname "$properties")"
+          file=$(basename "$properties")
 
+          args=("-Dproject.settings=$file" "-Dsonar.qualitygate.wait=${WAIT:-true}")
+          [ -z "${VERSION:-}" ] || args+=("-Dsonar.projectVersion=$VERSION")
+          [ -z "${BRANCH:-}" ] || args+=("-Dsonar.branch.name=$BRANCH")
+          trap 'rm -rf .scannerwork' EXIT
+          npx --yes "@sonar/scan@${SCANNER_VERSION:-5.1.0}" "${args[@]}"

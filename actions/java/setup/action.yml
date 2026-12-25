@@ -81,34 +81,32 @@ runs:
     - name: cache key
       id: repository-key
       if: ${{ inputs.cache-repository == 'true' }}
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         PREFIX: mvn-repository|${{ runner.os }}|${{ runner.arch }}|
         HASH: ${{ hashFiles('**/pom.xml') }}
-      run: |
-        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
-        echo "key=$PREFIX$HASH" >> "$GITHUB_OUTPUT"
+      with:
+        run: |
+          gh_output prefix "$PREFIX"
+          gh_output key "$PREFIX$HASH"
     # pull request events only read; the other events write, then keep one entry of this prefix on their ref
     - name: restore cache
       if: ${{ inputs.cache-repository == 'true' && startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache/restore@v5
       with:
-        key: ${{ steps.repository-key.outputs.key }}
-        restore-keys: ${{ steps.repository-key.outputs.prefix }}
+        key: ${{ fromJSON(steps.repository-key.outputs.json).key }}
+        restore-keys: ${{ fromJSON(steps.repository-key.outputs.json).prefix }}
         path: ${{ steps.path.outputs.value }}
     - name: apply cache
       if: ${{ inputs.cache-repository == 'true' && !startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache@v5
       with:
-        key: ${{ steps.repository-key.outputs.key }}
-        restore-keys: ${{ steps.repository-key.outputs.prefix }}
+        key: ${{ fromJSON(steps.repository-key.outputs.json).key }}
+        restore-keys: ${{ fromJSON(steps.repository-key.outputs.json).prefix }}
         path: ${{ steps.path.outputs.value }}
     - name: delete the older caches of this ref
       if: ${{ inputs.cache-repository == 'true' && !startsWith(github.event_name, 'pull_request') }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-        CACHE_PREFIX: ${{ steps.repository-key.outputs.prefix }}
-        CACHE_KEY: ${{ steps.repository-key.outputs.key }}
-      run: bash '${{ github.action_path }}/../../cache/prune.sh'
+      uses: pmeig/github-actions/actions/cache/prune@main
+      with:
+        prefix: ${{ fromJSON(steps.repository-key.outputs.json).prefix }}
+        key: ${{ fromJSON(steps.repository-key.outputs.json).key }}

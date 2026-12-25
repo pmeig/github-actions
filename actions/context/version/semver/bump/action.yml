@@ -30,13 +30,13 @@ runs:
         echo "major=$(echo '${{ inputs.version }}' | cut -d'.' -f1)" >> $GITHUB_OUTPUT
         patch=$(echo '${{ inputs.version }}' | cut -d'.' -f3)
         patch=${patch/-/@}
-        suffix=$(echo patch | cut -d'@' -f2)
-        if [ -n "$suffix" ]
+        suffix=''
+        if [[ "$patch" == *@* ]]
         then
-          suffix="-$suffix"
+          suffix="-${patch#*@}"
         fi
         echo suffix=$suffix >> $GITHUB_OUTPUT
-        echo patch=$(echo patch | cut -d'@' -f1) >> $GITHUB_OUTPUT
+        echo "patch=${patch%%@*}" >> $GITHUB_OUTPUT
     - shell: bash
       name: major
       if: ${{ inputs.type == 'major' }}

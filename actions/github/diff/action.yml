@@ -27,10 +27,10 @@ inputs:
 outputs:
   files:
     value: ${{ steps.excludes.outputs.value }}
-    description: all files modify
+    description: all files modify, separated by space, a space inside a name encoded as `~` (restore it with `gh_restore_space '~'`)
   parents:
-    value: ${{ steps.parents.outputs.path }}
-    description: all parents files modify
+    value: ${{ steps.parents.outputs.single }}
+    description: all parents files modify, separated by space, a space inside a name encoded as `~`
 
 runs:
   using: composite
@@ -38,66 +38,85 @@ runs:
     - name: get branch
       id: branch
       uses: pmeig/github-actions/actions/github/branch@main
-    - name: find files
-      id: files
-      shell: bash
+    - name: compare refs
+      id: refs
       if: ${{ github.event.pull_request.merged == false }}
-      run: |
-        files=''
-        from='${{ inputs.origin }}'
-        to='${{ inputs.target }}'
-        if [ -z "$from" ]
-        then
-          from='${{ steps.branch.outputs.current }}'
-        fi
-        if [ -z "$to" ]
-        then
-          to='${{ steps.branch.outputs.target }}'
-        fi
-        compare=$(curl -L -H "Accept: application/vnd.github+json" \
-        -H "Authorization: Bearer ${{ github.token }}" -H \
-        "X-GitHub-Api-Version: 2022-11-28" https://api.github.com/repos/${{ github.repository }}/compare/$to...$from )
-        names=$(echo "$compare" | jq -r '.files[]?.filename')
-        # the compare API lists 300 files at most (alphabetical order, no pagination): the end of a bigger diff,
-        # often the last modules (server, web), is silently dropped. Then the diff is computed by git, from the
-        # merge base given by the API (same meaning as compare/$to...$from)
-        if [ "$(echo "$compare" | jq '.files | length')" -ge 300 ]
-        then
-          base=$(echo "$compare" | jq -r '.merge_base_commit.sha // empty')
-          if [ -n "$base" ] && git rev-parse --git-dir > /dev/null 2>&1 \
-            && git fetch --no-tags --depth=1 origin "$base" \
-            && base=$(git rev-parse FETCH_HEAD) \
-            && git fetch --no-tags --depth=1 origin "$from"
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FROM: ${{ inputs.origin }}
+        TO: ${{ inputs.target }}
+      with:
+        run: |
+          from="$FROM"
+          to="$TO"
+          if [ -z "$from" ]
           then
-            names=$(git diff --name-only "$base" FETCH_HEAD)
-          else
-            echo "::warning::compare lists 300 files (API limit) and git could not complete it: the list may be truncated"
+            from='${{ steps.branch.outputs.current }}'
           fi
-        fi
-        for name in $names
-        do
-          files="$name $files"
-        done
-        echo "path=$(echo $files)" >> $GITHUB_OUTPUT
-    - name: find files pull request
-      id: pull-request-files
-      shell: bash
-      if: ${{ github.event.pull_request.merged == true }}
+          if [ -z "$to" ]
+          then
+            to='${{ steps.branch.outputs.target }}'
+          fi
+          gh_output from "$from"
+          gh_output to "$to"
+    - name: compare api
+      id: api
+      if: ${{ github.event.pull_request.merged == false }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
         GH_TOKEN: ${{ github.token }}
-      run: |
-        diff=$(gh pr view ${{ github.event.pull_request.number }} --json files -q '.files.[].path')
-        files=''
-        for name in $diff
-        do
-          files="$name $files"
-        done
-         echo "path=$(echo $files)" >> $GITHUB_OUTPUT
+        GITHUB_REPOSITORY: ${{ github.repository }}
+      with:
+        sources: ${{ github.action_path }}/diff.sh
+        run: |
+          compare=$(compare_api '${{ fromJSON(steps.refs.outputs.json).to }}' '${{ fromJSON(steps.refs.outputs.json).from }}')
+          gh_output names "$(gh_list "$(echo "$compare" | jq -r '.files[]?.filename')")"
+          gh_output count "$(echo "$compare" | jq '.files | length')"
+          gh_output base "$(echo "$compare" | jq -r '.merge_base_commit.sha // empty')"
+    # the compare API lists 300 files at most (alphabetical order, no pagination): the end of a bigger diff,
+    # often the last modules (server, web), is silently dropped. Then the diff is computed by git, from the
+    # merge base given by the API (same meaning as compare/$to...$from)
+    - name: complete with git
+      id: git
+      if: ${{ github.event.pull_request.merged == false && fromJSON(steps.api.outputs.json).count >= 300 }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        BASE: ${{ fromJSON(steps.api.outputs.json).base }}
+        NAMES: ${{ fromJSON(steps.api.outputs.json).names }}
+      with:
+        sources: ${{ github.action_path }}/diff.sh
+        run: |
+          names="$NAMES"
+          if [ -n "$BASE" ] && result=$(git_names '${{ fromJSON(steps.refs.outputs.json).from }}' "$BASE")
+          then
+            names=$(gh_list "$result")
+          else
+            gh_warn "compare lists 300 files (API limit) and git could not complete it: the list may be truncated"
+          fi
+          gh_output names "$names"
+    - name: find files
+      id: files
+      if: ${{ github.event.pull_request.merged == false }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        NAMES: ${{ steps.git.outputs.single || fromJSON(steps.api.outputs.json).names }}
+      with:
+        sources: ${{ github.action_path }}/diff.sh
+        run: gh_output path "$(reverse_names "$NAMES")"
+    - name: find files pull request
+      id: pull-request-files
+      if: ${{ github.event.pull_request.merged == true }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        GH_TOKEN: ${{ github.token }}
+      with:
+        sources: ${{ github.action_path }}/diff.sh
+        run: gh_output path "$(reverse_names "$(gh_list "$(gh pr view ${{ github.event.pull_request.number }} --json files -q '.files.[].path')")")"
     - name: apply includes
       id: includes
       uses: pmeig/github-actions/actions/github/diff/filter@main
       with:
-        files: ${{ steps.files.outputs.path }}${{ steps.pull-request-files.outputs.path }}
+        files: ${{ steps.files.outputs.single }}${{ steps.pull-request-files.outputs.single }}
         filter: ${{ inputs.includes }}
     - name: apply excludes
       id: excludes
@@ -109,27 +128,24 @@ runs:
     - name: find parent files
       if: ${{ inputs.parent == 'true' }}
       id: parents
-      shell: bash
-      run: |
-        parents=' '
-        for file in ${{ steps.excludes.outputs.value }}
-        do
-          parent=$(dirname $file)
-          # stop at the first module (npm, Maven or Gradle build root), or at the repository root
-          while [ "$parent" != "." ] && [ "$parent" != "/" ] && [ "$parent" != "$GITHUB_WORKSPACE" ] \
-            && [ ! -f "$parent/package.json" ] && [ ! -f "$parent/pom.xml" ] \
-            && [ ! -f "$parent/settings.gradle.kts" ] && [ ! -f "$parent/settings.gradle" ]
-            && [ ! -f "$parent/Cargo.toml" ]
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FILES: ${{ steps.excludes.outputs.value }}
+      with:
+        sources: ${{ github.action_path }}/diff.sh
+        run: |
+          parents=' '
+          for file in $FILES
           do
-            parent=$(dirname $parent)
+            file=$(gh_restore_space '~' "$file")
+            parent=$(gh_safe_space '~' "$(module_root "$file")")
+            if [[ " $parents " != *" $parent "* ]]
+            then
+              parents="$parents $parent"
+            fi
           done
-          if [[ " $parents " != *" $parent "* ]]
-          then
-            parents="$parents $parent"
-          fi
-        done
-        echo "path=$parents" >> $GITHUB_OUTPUT
+          gh_output path "$parents"
     - name: clean diff
-      shell: bash
-      run: |
-        rm -rf tmp
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        run: rm -rf tmp

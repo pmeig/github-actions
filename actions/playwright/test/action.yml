@@ -22,7 +22,7 @@ inputs:
 
 outputs:
   report:
-    value: ${{ steps.run.outputs.report }}
+    value: ${{ fromJSON(steps.run.outputs.json).report }}
     description: path of the JUnit report copied back
 
 runs:
@@ -30,73 +30,92 @@ runs:
   steps:
     - name: start the container
       id: container
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
         IMAGE: ${{ inputs.image }}
         ENVIRONMENT: ${{ inputs.env }}
-      run: |
-        set -euo pipefail
-        name="playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
-        args=()
-        while IFS= read -r line
-        do
-          [ -n "$line" ] && args+=(-e "$line")
-        done <<< "$ENVIRONMENT"
-        # the label of the job: docker/cleanup removes the container even when this action was killed
-        docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" --ipc=host \
-          -e CI=true -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "${args[@]}" "$IMAGE" sleep 3600 > /dev/null
-        echo "name=$name" >> "$GITHUB_OUTPUT"
+      with:
+        run: |
+          set -euo pipefail
+          name="playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
+          args=()
+          while IFS= read -r line
+          do
+            [ -n "$line" ] && args+=(-e "$line")
+          done <<< "$ENVIRONMENT"
+          # the label of the job: docker/cleanup removes the container even when this action was killed
+          docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" --ipc=host \
+            -e CI=true -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "${args[@]}" "$IMAGE" sleep 3600 > /dev/null
+          gh_output 'name' "$name"
     - name: copy the sources
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        NAME: ${{ steps.container.outputs.name }}
+        NAME: ${{ steps.container.outputs.single }}
         COPY: ${{ inputs.copy }}
-      run: |
-        set -euo pipefail
-        read -ra folders <<< "$(printf '%s\n' "$COPY" | tr ',' ' ' | tr '\n' ' ')"
-        tar -c --exclude=node_modules --exclude=coverage --exclude=.angular --exclude=test-results --exclude=playwright-report \
-          "${folders[@]}" | docker exec -i "$NAME" sh -c 'mkdir -p /repo && tar -x -C /repo'
+      with:
+        run: |
+          set -euo pipefail
+          read -ra folders <<< "$(printf '%s\n' "$COPY" | tr ',' ' ' | tr '\n' ' ')"
+          tar -c --exclude=node_modules --exclude=coverage --exclude=.angular --exclude=test-results --exclude=playwright-report \
+            "${folders[@]}" | docker exec -i "$NAME" sh -c 'mkdir -p /repo && tar -x -C /repo'
     - name: run the tests
       id: run
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        NAME: ${{ steps.container.outputs.name }}
+        NAME: ${{ steps.container.outputs.single }}
         WD: ${{ inputs.working-directory }}
-      run: |
-        status=0
-        docker exec -i -w /repo -e WD "$NAME" bash -s <<'SCRIPT' || status=$?
-        set -euo pipefail
-        cd "$WD"
-        npm ci --no-audit --no-fund
-        npm run typecheck
-        rm -rf test-results playwright-report
-        npx playwright test
-        head_line=$(grep -m1 '<testsuites' test-results/junit.xml)
-        count() { sed -n "s/.* $1=\"\([0-9]*\)\".*/\1/p" <<< "$head_line"; }
-        echo "e2e: $(count tests) tests, $(count failures) failures, $(count errors) errors, $(count skipped) skipped"
-        [ "$(count tests)" -gt 0 ] && [ "$(count failures)" = 0 ] && [ "$(count errors)" = 0 ] && [ "$(count skipped)" = 0 ]
-        SCRIPT
-        echo "status=$status" >> "$GITHUB_OUTPUT"
-        echo "report=$WD/test-results/junit.xml" >> "$GITHUB_OUTPUT"
+      with:
+        run: |
+          status=0
+          docker exec -i -w /repo -e WD "$NAME" bash -s <<'SCRIPT' || status=$?
+          set -euo pipefail
+          cd "$WD"
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          rm -rf test-results playwright-report
+          npx playwright test
+          SCRIPT
+          gh_output 'status' "$status"
+          gh_output 'report' "$WD/test-results/junit.xml"
+    - name: check the junit report
+      id: junit
+      if: ${{ fromJSON(steps.run.outputs.json).status == '0' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        NAME: ${{ steps.container.outputs.single }}
+        WD: ${{ inputs.working-directory }}
+      with:
+        sources: ${{ github.action_path }}/junit.sh
+        run: |
+          status=0
+          head_line=$(docker exec -w /repo "$NAME" grep -m1 '<testsuites' "$WD/test-results/junit.xml") || status=$?
+          if [ "$status" = 0 ]
+          then
+            junit_check "$head_line" || status=$?
+          fi
+          gh_output 'status' "$status"
     - name: copy the reports back
-      if: ${{ always() && steps.container.outputs.name != '' }}
-      shell: bash
+      if: ${{ always() && steps.container.outputs.single != '' }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        NAME: ${{ steps.container.outputs.name }}
+        NAME: ${{ steps.container.outputs.single }}
         WD: ${{ inputs.working-directory }}
-      run: |
-        rm -rf "$WD/test-results" "$WD/playwright-report"
-        docker cp "$NAME:/repo/$WD/test-results" "$WD/test-results" > /dev/null 2>&1 || true
-        docker cp "$NAME:/repo/$WD/playwright-report" "$WD/playwright-report" > /dev/null 2>&1 || true
+      with:
+        run: |
+          rm -rf "$WD/test-results" "$WD/playwright-report"
+          docker cp "$NAME:/repo/$WD/test-results" "$WD/test-results" > /dev/null 2>&1 || true
+          docker cp "$NAME:/repo/$WD/playwright-report" "$WD/playwright-report" > /dev/null 2>&1 || true
     - name: remove the container
-      if: ${{ always() && steps.container.outputs.name != '' }}
-      shell: bash
+      if: ${{ always() && steps.container.outputs.single != '' }}
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        NAME: ${{ steps.container.outputs.name }}
-      run: docker rm -f "$NAME" > /dev/null 2>&1 || true
+        NAME: ${{ steps.container.outputs.single }}
+      with:
+        run: docker rm -f "$NAME" > /dev/null 2>&1 || true
     - name: result of the tests
-      shell: bash
+      uses: pmeig/github-actions/actions/shell@main
       env:
-        STATUS: ${{ steps.run.outputs.status }}
-      run: |
-        [ "$STATUS" = 0 ] || { echo "::error title=playwright::the e2e tests failed (exit $STATUS)"; exit 1; }
+        STATUS: ${{ steps.junit.outputs.single || fromJSON(steps.run.outputs.json).status }}
+      with:
+        run: |
+          [ "$STATUS" = 0 ] || { echo "::error title=playwright::the e2e tests failed (exit $STATUS)"; exit 1; }

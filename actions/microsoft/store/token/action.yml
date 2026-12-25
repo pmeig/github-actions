@@ -1,0 +1,58 @@
+name: microsoft store token
+description: 'get an Entra access token for the Partner Center submission API (client credentials); the token is masked'
+inputs:
+  tenant-id:
+    required: false
+    default: ''
+    description: 'Entra tenant id (default: env STORE_TENANT_ID)'
+  client-id:
+    required: false
+    default: ''
+    description: 'Entra app client id (default: env STORE_CLIENT_ID)'
+  client-secret:
+    required: false
+    default: ''
+    description: 'Entra app client secret (default: env STORE_CLIENT_SECRET)'
+  login-url:
+    required: false
+    default: 'https://login.microsoftonline.com'
+    description: 'Entra login address'
+
+outputs:
+  token:
+    description: 'masked access token'
+    value: ${{ steps.token.outputs.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: get access token
+      id: token
+      shell: bash
+      env:
+        LOGIN_URL: ${{ inputs.login-url }}
+        TENANT_ID: ${{ inputs.tenant-id || env.STORE_TENANT_ID }}
+        CLIENT_ID: ${{ inputs.client-id || env.STORE_CLIENT_ID }}
+        CLIENT_SECRET: ${{ inputs.client-secret || env.STORE_CLIENT_SECRET }}
+      run: |
+        # only the HTTP status is ever logged, never the response body
+        file="$RUNNER_TEMP/token.json.tmp"
+        status=$(curl -sS -o "$file" -w '%{http_code}' -X POST "$LOGIN_URL/$TENANT_ID/oauth2/token" \
+          --data-urlencode grant_type=client_credentials \
+          --data-urlencode "client_id=$CLIENT_ID" \
+          --data-urlencode "client_secret=$CLIENT_SECRET" \
+          --data-urlencode resource=https://manage.devcenter.microsoft.com)
+        token=$(jq -r '.access_token // empty' "$file" 2> /dev/null)
+        rm -f "$file"
+        if [ "$status" != 200 ]
+        then
+          echo "::error::token request refused (HTTP $status); check the Vault credentials and the role of the Azure AD app in Partner Center"
+          exit 1
+        fi
+        if [ -z "$token" ]
+        then
+          echo "::error::token response without access_token"
+          exit 1
+        fi
+        echo "::add-mask::$token"
+        echo "token=$token" >> "$GITHUB_OUTPUT"

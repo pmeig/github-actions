@@ -29,7 +29,7 @@ inputs:
   files:
     required: false
     default: ''
-    description: files changed, separated by space (output `files` of github/diff)
+    description: files changed, separated by space, a space inside a name encoded as `~` (output `files` of github/diff)
   all:
     required: false
     default: 'false'
@@ -59,188 +59,170 @@ inputs:
 
 outputs:
   flows:
-    value: ${{ steps.select.outputs.flows }}
-    description: flow files selected, separated by space (empty = nothing to run)
+    value: ${{ fromJSON(steps.select.outputs.json).flows }}
+    description: flow files selected, separated by space, a space inside a name encoded as `~` (restore it with `gh_restore_space '~'`; empty = nothing to run)
   count:
-    value: ${{ steps.select.outputs.count }}
+    value: ${{ fromJSON(steps.select.outputs.json).count }}
     description: number of flows selected
 
 runs:
   using: composite
   steps:
-    - name: select the impacted flows
-      id: select
-      shell: bash
+    - name: manifest exists
+      uses: pmeig/github-actions/actions/shell@main
       env:
         MANIFEST: ${{ inputs.manifest }}
-        FILES: ${{ inputs.files }}
-        ALL: ${{ inputs.all }}
+      with:
+        run: '[ -f "$MANIFEST" ] || gh_fail "manifest $MANIFEST not found"'
+    - name: flows listed in the manifest
+      if: ${{ inputs.check != '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MANIFEST: ${{ inputs.manifest }}
         CHECK: ${{ inputs.check }}
-        BASE: ${{ inputs.base }}
-        HEAD: ${{ inputs.head }}
-        TOKEN: ${{ inputs.token }}
-        REPOSITORY: ${{ inputs.repository }}
-      run: |
-        [ -f "$MANIFEST" ] || { echo "::error::manifest $MANIFEST not found"; exit 1; }
-        if [ -n "$CHECK" ]
-        then
+      with:
+        run: |
           missing=''
           for flow in "${CHECK%/}"/*.yaml
           do
             [ "$(basename "$flow")" == 'config.yaml' ] && continue
             jq -e --arg flow "$flow" '.flows | has($flow)' "$MANIFEST" > /dev/null || missing="$missing $flow"
           done
-          [ -z "$missing" ] || { echo "::error::flows missing from $MANIFEST:$missing"; exit 1; }
-        fi
-
-        # the compare of the pull request (GitHub, base...head): per file the status, the added and deleted lines, the blob sha at
-        # head and the patch. Asked only for `additive` or `lines`; any failure leaves `compare` empty: every file counts.
-        additive=$(jq -r '.additive[]?' "$MANIFEST")
-        has_lines=$(jq -r 'if (.lines // {}) | length > 0 then "yes" else "" end' "$MANIFEST")
-        work=$(mktemp -d)
-        compare=''
-        if { [ -n "$additive" ] || [ -n "$has_lines" ]; } && [ "$ALL" != 'true' ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$FILES" ]
-        then
-          page=1
-          compare=yes
-          : > "$work/stats"
-          while :
-          do
-            curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/$REPOSITORY/compare/$BASE...$HEAD?per_page=100&page=$page" > "$work/chunk-$page.json" \
-              || { echo "::warning::compare of $BASE...$HEAD failed: every file changed counts"; compare=''; break; }
-            # one line per file: name, status, added lines, deleted lines, blob sha
-            jq -r '.files[]? | "\(.filename)\t\(.status)\t\(.additions)\t\(.deletions)\t\(.sha)"' "$work/chunk-$page.json" >> "$work/stats"
-            [ "$(jq '.files | length' "$work/chunk-$page.json")" -lt 100 ] && break
-            page=$((page + 1))
-          done
-        fi
-
-        # additive paths: the files of those paths that only gain lines (or are new) are not a change for the flows
-        if [ -n "$compare" ] && [ -n "$additive" ]
-        then
-          kept=''
-          left=''
-          for file in $FILES
-          do
-            inert=false
-            for prefix in $additive
-            do
-              if [[ "$file" == "$prefix"* ]]
-              then
-                # exact name (not a prefix of another file): status, additions, deletions
-                line=$(FILE="$file" awk -F'\t' '$1 == ENVIRON["FILE"] { print $2, $3, $4; exit }' "$work/stats")
-                read -r status added deleted <<< "$line"
-                if [[ "$status" == 'added' || "$status" == 'modified' ]] && [[ "$added" =~ ^[0-9]+$ && "$added" -gt 0 ]] \
-                   && [[ "$deleted" == '0' ]]
-                then
-                  inert=true
-                fi
-                break
-              fi
-            done
-            if [ "$inert" == 'true' ]
-            then
-              left="$left $file"
-            else
-              kept="$kept $file"
-            fi
-          done
-          [ -z "$left" ] || echo "left out, only additions:$left"
-          FILES=$(echo $kept)
-        fi
-
-        # lines of the change in a file (new numbering): an added line, and for a deleted one the place where it was (the line
-        # before and the line after). From the patch of the compare; nothing printed = no patch (too big...), the whole file counts.
-        changed_lines() {
-          local file=$1
-          jq -r --arg f "$file" '[.files[]? | select(.filename == $f) | .patch // empty] | first // empty' "$work"/chunk-*.json 2>/dev/null \
-            | awk '
-                /^@@/ { match($0, /\+[0-9]+/); n = substr($0, RSTART + 1, RLENGTH - 1) + 0; any = 1; next }
-                /^\\/ { next }
-                /^\+/ { print n; n++; next }
-                /^-/  { print n - 1; print n; next }
-                /^ /  { n++ }
-              '
-        }
-
-        # a group of `lines` is touched when a changed file of it has a line of the change in a range of the group (or when the
-        # ranges cannot be trusted: no sha, another sha, no patch)
-        lines_touched() {
-          local group=$1 file recorded current changed
-          while read -r file
-          do
-            [[ " $FILES " == *" $file "* ]] || continue
-            recorded=$(jq -r --arg f "$file" '.shas[$f] // empty' "$MANIFEST")
-            current=$(FILE="$file" awk -F'\t' '$1 == ENVIRON["FILE"] { print $5; exit }' "$work/stats")
-            changed=$(changed_lines "$file")
-            if [ -z "$compare" ] || [ -z "$recorded" ] || [ "$recorded" != "$current" ] || [ -z "$changed" ]
-            then
-              return 0
-            fi
-            jq -r --arg g "$group" --arg f "$file" '.lines[$g][$f][]? | "\(.[0]) \(.[1])"' "$MANIFEST" > "$work/ranges"
-            echo "$changed" > "$work/changed"
-            # a line of the change inside a range
-            awk 'NR == FNR { first[++count] = $1; last[count] = $2; next }
-                 { for (i = 1; i <= count; i++) if ($1 >= first[i] && $1 <= last[i]) { found = 1; exit } }
-                 END { exit !found }' "$work/ranges" "$work/changed" && return 0
-          done < <(jq -r --arg g "$group" '.lines[$g] // {} | keys[]' "$MANIFEST")
-          return 1
-        }
-
-        # true when a changed file starts with one of the prefixes given on stdin
-        touched() {
-          local prefix file
-          while read -r prefix
-          do
-            [ -n "$prefix" ] || continue
-            for file in $FILES
-            do
-              [[ "$file" == "$prefix"* ]] && return 0
-            done
-          done
-          return 1
-        }
-
-        # an entry of a flow is touched: a group of `lines` by its lines, any other group by its paths, a path by itself
-        entry_touched() {
-          local entry=$1
-          if [ "$(jq -r --arg g "$entry" 'if (.lines // {})[$g] then "lines" else "" end' "$MANIFEST")" == 'lines' ]
+          [ -z "$missing" ] || gh_fail "flows missing from $MANIFEST:$missing"
+    - name: maestro functions
+      id: tools
+      uses: pmeig/github-actions/actions/maestro/tools@main
+    # the compare of the pull request (GitHub, base...head): per file the status, the added and deleted lines, the blob sha at
+    # head and the patch. Asked only for `additive` or `lines`; any failure leaves `compare` empty: every file counts.
+    - name: compare of the pull request
+      id: compare
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        FILES: ${{ inputs.files }}
+        ALL: ${{ inputs.all }}
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head }}
+        TOKEN: ${{ inputs.token }}
+        REPOSITORY: ${{ inputs.repository }}
+      with:
+        run: |
+          additive=$(jq -r '.additive[]?' "$MANIFEST")
+          has_lines=$(jq -r 'if (.lines // {}) | length > 0 then "yes" else "" end' "$MANIFEST")
+          work=$(mktemp -d)
+          compare=''
+          if { [ -n "$additive" ] || [ -n "$has_lines" ]; } && [ "$ALL" != 'true' ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$FILES" ]
           then
-            lines_touched "$entry"
-          else
-            touched < <(jq -r --arg e "$entry" '.groups as $groups | if $groups[$e] then $groups[$e][] else $e end' "$MANIFEST")
-          fi
-        }
-
-        flows=''
-        # process substitution, not a pipe: touched stops at the first match and jq would fail on SIGPIPE (pipefail)
-        if [ "$ALL" == 'true' ] || touched < <(jq -r '.always[]?' "$MANIFEST")
-        then
-          flows=$(jq -r '.flows | keys[]' "$MANIFEST")
-          echo "every flow: $([ "$ALL" == 'true' ] && echo 'requested' || echo 'a shared file changed')"
-        else
-          for flow in $(jq -r '.flows | keys[]' "$MANIFEST")
-          do
-            # its own file, then each entry
-            if touched < <(echo "$flow")
-            then
-              flows="$flows $flow"
-              continue
-            fi
-            while read -r entry
+            page=1
+            compare=yes
+            : > "$work/stats"
+            while :
             do
-              if entry_touched "$entry"
+              curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPOSITORY/compare/$BASE...$HEAD?per_page=100&page=$page" > "$work/chunk-$page.json" \
+                || { gh_warn "compare of $BASE...$HEAD failed: every file changed counts"; compare=''; break; }
+              # one line per file: name, status, added lines, deleted lines, blob sha
+              jq -r '.files[]? | "\(.filename)\t\(.status)\t\(.additions)\t\(.deletions)\t\(.sha)"' "$work/chunk-$page.json" >> "$work/stats"
+              [ "$(jq '.files | length' "$work/chunk-$page.json")" -lt 100 ] && break
+              page=$((page + 1))
+            done
+          fi
+          gh_output 'work' "$work"
+          gh_output 'compare' "$compare"
+
+    # additive paths: the files of those paths that only gain lines (or are new) are not a change for the flows
+    - name: files changed without the additive ones
+      id: files
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        FILES: ${{ inputs.files }}
+        WORK: ${{ fromJSON(steps.compare.outputs.json).work }}
+        COMPARE: ${{ fromJSON(steps.compare.outputs.json).compare }}
+      with:
+        run: |
+          work=$WORK
+          FILES=$(echo $FILES)
+          additive=$(gh_list "$(jq -r '.additive[]?' "$MANIFEST")")
+          if [ -n "$COMPARE" ] && [ -n "$additive" ]
+          then
+            kept=''
+            left=''
+            for item in $FILES
+            do
+              file=$(gh_restore_space '~' "$item")
+              inert=false
+              for prefix in $additive
+              do
+                prefix=$(gh_restore_space '~' "$prefix")
+                if [[ "$file" == "$prefix"* ]]
+                then
+                  # exact name (not a prefix of another file): status, additions, deletions
+                  line=$(FILE="$file" awk -F'\t' '$1 == ENVIRON["FILE"] { print $2, $3, $4; exit }' "$work/stats")
+                  read -r status added deleted <<< "$line"
+                  if [[ "$status" == 'added' || "$status" == 'modified' ]] && [[ "$added" =~ ^[0-9]+$ && "$added" -gt 0 ]] \
+                     && [[ "$deleted" == '0' ]]
+                  then
+                    inert=true
+                  fi
+                  break
+                fi
+              done
+              if [ "$inert" == 'true' ]
               then
-                flows="$flows $flow"
-                break
+                left="$left $item"
+              else
+                kept="$kept $item"
               fi
-            done < <(jq -r --arg flow "$flow" '.flows[$flow][]' "$MANIFEST")
-          done
-        fi
-        rm -rf "$work"
-        flows=$(echo $flows)
-        count=$(echo $flows | wc -w)
-        echo "selected ($count): ${flows:-none}"
-        echo "flows=$flows" >> $GITHUB_OUTPUT
-        echo "count=$count" >> $GITHUB_OUTPUT
+            done
+            [ -z "$left" ] || echo "left out, only additions:$left"
+            FILES=$(echo $kept)
+          fi
+          gh_output 'files' "$FILES"
+
+    - name: select the impacted flows
+      id: select
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        FILES: ${{ fromJSON(steps.files.outputs.json).files }}
+        ALL: ${{ inputs.all }}
+        WORK: ${{ fromJSON(steps.compare.outputs.json).work }}
+        COMPARE: ${{ fromJSON(steps.compare.outputs.json).compare }}
+      with:
+        sources: ${{ steps.tools.outputs.path }}
+        run: |
+          work=$WORK
+          compare=$COMPARE
+          flows=''
+          # process substitution, not a pipe: touched stops at the first match and jq would fail on SIGPIPE (pipefail)
+          if [ "$ALL" == 'true' ] || touched < <(jq -r '.always[]?' "$MANIFEST")
+          then
+            flows=$(gh_list "$(jq -r '.flows | keys[]' "$MANIFEST")")
+            echo "every flow: $([ "$ALL" == 'true' ] && echo 'requested' || echo 'a shared file changed')"
+          else
+            for item in $(gh_list "$(jq -r '.flows | keys[]' "$MANIFEST")")
+            do
+              flow=$(gh_restore_space '~' "$item")
+              # its own file, then each entry
+              if touched < <(echo "$flow")
+              then
+                flows="$flows $item"
+                continue
+              fi
+              while read -r entry
+              do
+                if entry_touched "$entry"
+                then
+                  flows="$flows $item"
+                  break
+                fi
+              done < <(jq -r --arg flow "$flow" '.flows[$flow][]' "$MANIFEST")
+            done
+          fi
+          rm -rf "$work"
+          flows=$(echo $flows)
+          count=$(echo $flows | wc -w)
+          echo "selected ($count): ${flows:-none}"
+          gh_output 'flows' "$flows"
+          gh_output 'count' "$count"

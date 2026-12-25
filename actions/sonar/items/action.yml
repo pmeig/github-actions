@@ -1,0 +1,30 @@
+name: sonar list items
+description: split a comma or newline separated list into trimmed items, without empty ones nor `./`
+
+inputs:
+  list:
+    required: false
+    default: ''
+    description: 'comma or newline separated list'
+
+outputs:
+  items:
+    value: ${{ fromJSON(steps.items.outputs.json).items }}
+    description: the items on one line separated by spaces, read back with `for item in $ITEMS` (passed through env); a space inside an item is encoded as `~` (restore it with `gh_restore_space '~'`); empty without item
+  csv:
+    value: ${{ fromJSON(steps.items.outputs.json).csv }}
+    description: the items separated by commas
+
+runs:
+  using: composite
+  steps:
+    - name: items
+      id: items
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        LIST: ${{ inputs.list }}
+      with:
+        run: |
+          items=$(printf '%s\n' "$LIST" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d; /^\.\/$/d')
+          gh_output items "$(gh_list "$items")"
+          gh_output csv "$(printf '%s' "$items" | paste -sd, -)"

@@ -1,0 +1,15 @@
+name: android tools
+description: 'path of functions.sh, the shell functions of the android actions (redroid_diagnose, emulator_diagnose, warm_image, build_api_image...): `source "$TOOLS"` in a step'
+
+outputs:
+  path:
+    value: ${{ steps.tools.outputs.path }}
+    description: absolute path of functions.sh
+
+runs:
+  using: composite
+  steps:
+    - name: functions path
+      id: tools
+      shell: bash
+      run: echo "path=$GITHUB_ACTION_PATH/functions.sh" >> "$GITHUB_OUTPUT"
