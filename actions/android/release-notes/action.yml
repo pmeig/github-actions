@@ -1,0 +1,99 @@
+name: android release notes
+description: >
+  check the Google Play release notes (one text file per language) of a pull request: the notes Google Play would refuse always fail
+  (over the maximum length, or a language missing or filled alone); a pull request that changes what ships in the app must fill every
+  language, one that only touches CI/CD, tests, docs or other modules never fails because the notes are empty. Call it on a pull_request event, after checkout
+inputs:
+  directory:
+    required: true
+    description: 'folder of the notes, relative to the repository root, e.g. phone-android/play/whatsnew'
+  locales:
+    default: 'en-US'
+    required: false
+    description: 'languages, space separated; the file of each one is <directory>/<prefix><locale>'
+  prefix:
+    default: 'whatsnew-'
+    required: false
+    description: 'start of the name of a notes file'
+  max-length:
+    default: '500'
+    required: false
+    description: 'characters Google Play takes at most per language, blanks around not counted'
+  app-paths:
+    required: true
+    description: >
+      what ships in the app, space or newline separated: a path ending with `/` is a folder (every file under it), any other is one file.
+      The old path of a renamed file counts too (moved out of the app)
+  pull-request:
+    default: ${{ github.event.pull_request.number }}
+    required: false
+    description: 'pull request number'
+  repo:
+    default: ${{ github.repository }}
+    required: false
+    description: 'owner/name of the repository'
+  token:
+    default: ${{ github.token }}
+    required: false
+    description: 'token that reads the files of the pull request'
+runs:
+  using: composite
+  steps:
+    - name: release notes
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ inputs.repo }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
+        DIRECTORY: ${{ inputs.directory }}
+        LOCALES: ${{ inputs.locales }}
+        PREFIX: ${{ inputs.prefix }}
+        MAX_LENGTH: ${{ inputs.max-length }}
+        APP_PATHS: ${{ inputs.app-paths }}
+      with:
+        run: |
+          errors=0
+          filled=0
+          total=0
+          for locale in $LOCALES
+          do
+            total=$((total + 1))
+            file="$DIRECTORY/$PREFIX$locale"
+            if [ ! -f "$file" ]
+            then
+              gh_error "$file is missing (keep it, empty when there is nothing to announce)"
+              errors=$((errors + 1))
+              continue
+            fi
+            text=$(cat "$file")
+            text=${text#"${text%%[![:space:]]*}"}
+            text=${text%"${text##*[![:space:]]}"}
+            length=$(printf '%s' "$text" | LC_ALL=C.UTF-8 wc -m | tr -d ' \r')
+            if [ "$length" -gt "$MAX_LENGTH" ]
+            then
+              gh_error "$file has $length characters, Google Play takes $MAX_LENGTH at most"
+              errors=$((errors + 1))
+            fi
+            [ "$length" -eq 0 ] || filled=$((filled + 1))
+          done
+          [ "$errors" -gt 0 ] || [ "$filled" -eq 0 ] || [ "$filled" -eq "$total" ] || { gh_error "write the release notes in every language ($LOCALES) or in none"; errors=$((errors + 1)); }
+          changed=$(gh api --paginate "repos/$REPO/pulls/$PULL_REQUEST/files" --jq '.[] | .filename, (.previous_filename // empty)' | tr -d '\r')
+          app=false
+          while IFS= read -r changed_file
+          do
+            [ -n "$changed_file" ] || continue
+            for path in $APP_PATHS
+            do
+              case "$path" in
+                */) [ "${changed_file#"$path"}" = "$changed_file" ] || app=true ;;
+                *) [ "$changed_file" != "$path" ] || app=true ;;
+              esac
+            done
+          done <<< "$changed"
+          echo "app changed: $app, release notes filled: $filled/$total"
+          if [ "$errors" -eq 0 ] && [ "$app" = true ] && [ "$filled" -lt "$total" ]
+          then
+            gh_error "this pull request changes the app: describe it in $DIRECTORY ($LOCALES)"
+            errors=$((errors + 1))
+          fi
+          [ "$errors" -eq 0 ]
