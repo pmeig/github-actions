@@ -1,0 +1,50 @@
+name: licences node generate
+description: >
+  list the npm packages shipped (runtime dependencies of package-lock.json, dev ones left out) with their licence, author and licence texts,
+  as a JSON array [{name, version, licence, authors, ecosystem, texts}]. The dependencies must be installed (npm ci) in the workspace
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'folder of package.json and package-lock.json, relative to the repository root'
+  output:
+    default: 'licences/node.json'
+    required: false
+    description: 'JSON file written, relative to the repository root'
+  ecosystem:
+    default: 'npm'
+    required: false
+    description: 'value of the field ecosystem of every component'
+outputs:
+  file:
+    value: ${{ inputs.output }}
+    description: JSON file written, relative to the repository root
+runs:
+  using: composite
+  steps:
+    - name: generate
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        OUTPUT: ${{ inputs.output }}
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+      with:
+        sources: ${{ github.action_path }}/../../functions.sh
+        run: |
+          root="$GITHUB_WORKSPACE"
+          mkdir -p "$(dirname "$root/$OUTPUT")"
+          cd "$root/$WORKSPACE"
+          [ -f package-lock.json ] || gh_fail "package-lock.json not found in $WORKSPACE"
+          jq -r '.packages | to_entries[] | select(.key != "" and (.value.dev | not) and (.value.devOptional | not)) | .key' package-lock.json |
+            while IFS= read -r path
+            do
+              path=${path%$'\r'}
+              [ -d "$path" ] || gh_fail "$path is missing: run npm ci in $WORKSPACE"
+              jq -n -c --arg ecosystem "$ECOSYSTEM" --arg path "$path" --slurpfile lock package-lock.json --slurpfile manifest "$path/package.json" '
+                $lock[0].packages[$path] as $package |
+                ($manifest[0].author // "" | if type == "object" then (.name // "") else . end | sub("\\s*<[^>]*>"; "") | sub("^\\s+|\\s+$"; "")) as $author |
+                {name: ($path | sub("^.*node_modules/"; "")), version: $package.version, licence: $package.license,
+                 authors: (if $author == "" then null else $author end), ecosystem: $ecosystem}' |
+                licence_component "$path"
+            done | jq -s '.' > "$root/$OUTPUT"
+          gh_info "$(jq length "$root/$OUTPUT") npm packages in $OUTPUT"

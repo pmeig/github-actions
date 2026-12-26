@@ -1,0 +1,78 @@
+name: licences rust generate
+description: >
+  list the crates linked into the binaries (normal dependencies, no proc-macro, build or dev ones, the workspace crates left out) with their licence,
+  authors and licence texts, as a JSON array [{name, version, licence, authors, ecosystem, texts}]. cargo must be in the PATH
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'cargo workspace folder, relative to the repository root'
+  packages:
+    required: true
+    description: 'crates whose dependencies are listed (cargo -p), space separated, e.g. the binaries that ship'
+  target:
+    default: ''
+    required: false
+    description: 'target triple, e.g. x86_64-pc-windows-msvc; empty for the host'
+  features:
+    default: ''
+    required: false
+    description: 'features passed to cargo tree, e.g. keyfly/custom-protocol'
+  output:
+    default: 'licences/rust.json'
+    required: false
+    description: 'JSON file written, relative to the repository root'
+  ecosystem:
+    default: 'Rust'
+    required: false
+    description: 'value of the field ecosystem of every component'
+outputs:
+  file:
+    value: ${{ inputs.output }}
+    description: JSON file written, relative to the repository root
+runs:
+  using: composite
+  steps:
+    - name: generate
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        PACKAGES: ${{ inputs.packages }}
+        TARGET: ${{ inputs.target }}
+        FEATURES: ${{ inputs.features }}
+        OUTPUT: ${{ inputs.output }}
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+      with:
+        sources: ${{ github.action_path }}/../../functions.sh
+        run: |
+          root="$GITHUB_WORKSPACE"
+          mkdir -p "$(dirname "$root/$OUTPUT")"
+          cd "$root/$WORKSPACE"
+          scope=()
+          for package in $PACKAGES
+          do
+            scope+=(-p "$package")
+          done
+          target=()
+          [ -z "$TARGET" ] || target=(--target "$TARGET")
+          features=()
+          [ -z "$FEATURES" ] || features=(--features "$FEATURES")
+          linked=$(cargo tree --locked ${target[@]+"${target[@]}"} "${scope[@]}" ${features[@]+"${features[@]}"} -e normal,no-proc-macro --prefix none -f '{p}' |
+            awk '{ print $1 " " $2 }' | sort -u | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          filter=()
+          [ -z "$TARGET" ] || filter=(--filter-platform "$TARGET")
+          cargo metadata --locked --format-version 1 ${filter[@]+"${filter[@]}"} |
+            jq -c --argjson linked "$linked" --arg ecosystem "$ECOSYSTEM" '
+              .workspace_members as $own |
+              .packages[] |
+              select(.id as $id | $own | index($id) | not) |
+              select("\(.name) v\(.version)" as $key | $linked | index($key)) |
+              {name, version, licence: .license,
+               authors: (.authors | map(sub("\\s*<[^>]*>"; "") | sub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | join(", ") | if . == "" then null else . end),
+               ecosystem: $ecosystem, dir: (.manifest_path | sub("/[^/]*$"; ""))}' |
+            while IFS= read -r component
+            do
+              dir=$(jq -r '.dir' <<< "$component")
+              jq -c 'del(.dir)' <<< "$component" | licence_component "$dir"
+            done | jq -s 'sort_by(.name | ascii_downcase, .version)' > "$root/$OUTPUT"
+          gh_info "$(jq length "$root/$OUTPUT") crates in $OUTPUT"
