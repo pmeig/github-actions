@@ -1,7 +1,7 @@
 name: licences node generate
 description: >
   list the npm packages shipped (runtime dependencies of package-lock.json, dev ones left out) with their licence, author and licence texts,
-  as a JSON array [{name, version, licence, authors, ecosystem, texts}]. The dependencies must be installed (npm ci) in the workspace
+  as a JSON array [{name, version, licence, authors, ecosystem, texts}]. The runtime dependencies are installed (npm ci --omit=dev) when the workspace has no node_modules
 inputs:
   workspace:
     default: '.'
@@ -22,6 +22,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: install runtime dependencies
+      if: ${{ hashFiles(format('{0}/node_modules/.package-lock.json', inputs.workspace)) == '' }}
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.workspace }}
+        run: npm ci --no-audit --no-fund --omit=dev
     - name: generate
       uses: pmeig/github-actions/actions/shell@main
       env:
