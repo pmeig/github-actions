@@ -62,12 +62,12 @@ runs:
           filter=()
           [ -z "$TARGET" ] || filter=(--filter-platform "$TARGET")
           cargo metadata --locked --format-version 1 ${filter[@]+"${filter[@]}"} |
-            jq -c --argjson linked "$linked" --arg ecosystem "$ECOSYSTEM" '
+            jq -c --argjson linked "$linked" --arg ecosystem "$ECOSYSTEM" "$SPDX_JQ"'
               .workspace_members as $own |
               .packages[] |
               select(.id as $id | $own | index($id) | not) |
               select("\(.name) v\(.version)" as $key | $linked | index($key)) |
-              {name, version, licence: .license,
+              {name, version, licence: (.license | spdx),
                authors: (.authors | map(sub("\\s*<[^>]*>"; "") | sub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | join(", ") | if . == "" then null else . end),
                ecosystem: $ecosystem, dir: (.manifest_path | sub("/[^/]*$"; ""))}' |
             while IFS= read -r component

@@ -18,3 +18,16 @@ licence_component() {
   local dir=$1
   jq -c --argjson texts "$(licence_texts "$dir")" '. + {texts: $texts}'
 }
+
+# SPDX expression of a licence field (jq function): the old `A/B` of Cargo becomes `A OR B`, the operators are upper case,
+# the legacy npm forms ({type}, [{type}]) are read, null stays null
+SPDX_JQ='
+  def spdx:
+    (if type == "array" then map(if type == "object" then .type else . end) | join(" OR ")
+     elif type == "object" then .type
+     else . end) as $text
+    | if $text == null or $text == "" then null
+      elif ($text | test("^[A-Za-z0-9.+() /-]+$")) then
+        $text | gsub("\\s*/\\s*"; " OR ") | gsub("\\s+"; " ") | gsub("(?<=\\s)(?<op>or|and|with)(?=\\s)"; "\(.op | ascii_upcase)") | sub("^\\s+|\\s+$"; "")
+      else $text end;
+'

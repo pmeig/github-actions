@@ -46,10 +46,10 @@ runs:
             do
               path=${path%$'\r'}
               [ -d "$path" ] || gh_fail "$path is missing: run npm ci in $WORKSPACE"
-              jq -n -c --arg ecosystem "$ECOSYSTEM" --arg path "$path" --slurpfile lock package-lock.json --slurpfile manifest "$path/package.json" '
+              jq -n -c --arg ecosystem "$ECOSYSTEM" --arg path "$path" --slurpfile lock package-lock.json --slurpfile manifest "$path/package.json" "$SPDX_JQ"'
                 $lock[0].packages[$path] as $package |
                 ($manifest[0].author // "" | if type == "object" then (.name // "") else . end | sub("\\s*<[^>]*>"; "") | sub("^\\s+|\\s+$"; "")) as $author |
-                {name: ($path | sub("^.*node_modules/"; "")), version: $package.version, licence: $package.license,
+                {name: ($path | sub("^.*node_modules/"; "")), version: $package.version, licence: ($package.license // $manifest[0].license // $manifest[0].licenses | spdx),
                  authors: (if $author == "" then null else $author end), ecosystem: $ecosystem}' |
                 licence_component "$path"
             done | jq -s '.' > "$root/$OUTPUT"
