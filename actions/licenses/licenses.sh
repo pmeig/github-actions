@@ -1,4 +1,4 @@
-# Functions shared by the actions licences/<language>/generate (source this file).
+# Functions shared by the actions licenses/<language>/generate (source this file).
 
 # <folder>: JSON array of the licence texts found under the folder (tests, examples, node_modules and target skipped), blanks cleaned
 licence_texts() {
@@ -31,3 +31,26 @@ SPDX_JQ='
         $text | gsub("\\s*/\\s*"; " OR ") | gsub("\\s+"; " ") | gsub("(?<=\\s)(?<op>or|and|with)(?=\\s)"; "\(.op | ascii_upcase)") | sub("^\\s+|\\s+$"; "")
       else $text end;
 '
+
+# <SPDX expression> <accepted identifiers, space separated>: succeeds when the expression is satisfied
+# (AND before OR, `WITH exception` only adds permissions, the old `A/B` is `A OR B`); a malformed expression is not accepted
+licence_accepted() {
+  local expression=$1 accepted=" $2 " expr='' skip=false word
+  [[ "$expression" =~ ^[A-Za-z0-9.+()\ /-]+$ ]] || return 1
+  for word in $(sed -E 's#/# OR #g; s/([()])/ \1 /g' <<< "$expression")
+  do
+    if [ "$skip" = true ]
+    then
+      skip=false
+      continue
+    fi
+    case "$word" in
+      AND) expr="$expr &&" ;;
+      OR) expr="$expr ||" ;;
+      WITH) skip=true ;;
+      '(' | ')') expr="$expr $word" ;;
+      *) if [[ "$accepted" == *" $word "* ]]; then expr="$expr 1"; else expr="$expr 0"; fi ;;
+    esac
+  done
+  [ -n "$expr" ] && ( [ "$(( $expr ))" = 1 ] ) 2> /dev/null
+}

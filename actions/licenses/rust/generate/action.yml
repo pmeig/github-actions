@@ -1,4 +1,4 @@
-name: licences rust generate
+name: licenses rust generate
 description: >
   list the crates linked into the binaries (normal dependencies, no proc-macro, build or dev ones, the workspace crates left out) with their licence,
   authors and licence texts, as a JSON array [{name, version, licence, authors, ecosystem, texts}]. cargo must be in the PATH
@@ -19,7 +19,7 @@ inputs:
     required: false
     description: 'features passed to cargo tree, e.g. keyfly/custom-protocol'
   output:
-    default: 'licences/rust.json'
+    default: 'licenses/rust.json'
     required: false
     description: 'JSON file written, relative to the repository root'
   ecosystem:
@@ -43,7 +43,7 @@ runs:
         OUTPUT: ${{ inputs.output }}
         ECOSYSTEM: ${{ inputs.ecosystem }}
       with:
-        sources: ${{ github.action_path }}/../../functions.sh
+        sources: ${{ github.action_path }}/../../licenses.sh
         run: |
           root="$GITHUB_WORKSPACE"
           mkdir -p "$(dirname "$root/$OUTPUT")"

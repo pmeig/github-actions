@@ -1,4 +1,4 @@
-name: licences node generate
+name: licenses node generate
 description: >
   list the npm packages shipped (runtime dependencies of package-lock.json, dev ones left out) with their licence, author and licence texts,
   as a JSON array [{name, version, licence, authors, ecosystem, texts}]. The runtime dependencies are installed (npm ci --omit=dev) when the workspace has no node_modules
@@ -8,7 +8,7 @@ inputs:
     required: false
     description: 'folder of package.json and package-lock.json, relative to the repository root'
   output:
-    default: 'licences/node.json'
+    default: 'licenses/node.json'
     required: false
     description: 'JSON file written, relative to the repository root'
   ecosystem:
@@ -35,7 +35,7 @@ runs:
         OUTPUT: ${{ inputs.output }}
         ECOSYSTEM: ${{ inputs.ecosystem }}
       with:
-        sources: ${{ github.action_path }}/../../functions.sh
+        sources: ${{ github.action_path }}/../../licenses.sh
         run: |
           root="$GITHUB_WORKSPACE"
           mkdir -p "$(dirname "$root/$OUTPUT")"

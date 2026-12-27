@@ -1,0 +1,55 @@
+name: licenses check
+description: >
+  check the components listed by the actions licenses/<language>/generate against a policy: the licence of each one is accepted
+  (SPDX expression satisfied by `allowed`, plus the licence reviewed for that component) and it has at least one licence text
+  (its own, or one given by the policy). Every problem is listed, the action fails at the end
+inputs:
+  files:
+    required: true
+    description: 'JSON files of the components, space or newline separated, relative to the repository root (output of licenses/<language>/generate)'
+  policy:
+    required: true
+    description: >
+      JSON file of the policy, relative to the repository root: `allowed` (accepted identifiers), `reviewed` (component name to
+      the identifier accepted for it alone) and `texts` (component name to the licence texts given by the policy, so no text is needed in the component)
+runs:
+  using: composite
+  steps:
+    - name: check
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FILES: ${{ inputs.files }}
+        POLICY: ${{ inputs.policy }}
+      with:
+        sources: ${{ github.action_path }}/../licenses.sh
+        run: |
+          root="$GITHUB_WORKSPACE"
+          [ -f "$root/$POLICY" ] || gh_fail "policy not found: $POLICY"
+          allowed=$(jq -r '(.allowed // [])[]' "$root/$POLICY" | tr -d '\r' | tr '\n' ' ')
+          problems=0
+          total=0
+          for file in $FILES
+          do
+            [ -f "$root/$file" ] || gh_fail "components not found: $file"
+            while IFS= read -r component
+            do
+              total=$((total + 1))
+              name=$(jq -r '.name' <<< "$component")
+              label=$(jq -r '"\(.name) \(.version // "")"' <<< "$component")
+              licence=$(jq -r '.licence // ""' <<< "$component")
+              reviewed=$(jq -r --arg name "$name" '(.reviewed // {})[$name] // ""' "$root/$POLICY")
+              if ! licence_accepted "$licence" "$allowed $reviewed"
+              then
+                gh_error "$label: licence \"$licence\" not accepted ($POLICY)"
+                problems=$((problems + 1))
+              fi
+              given=$(jq -r --arg name "$name" '(.texts // {}) | has($name)' "$root/$POLICY")
+              if [ "$(jq '.texts | length' <<< "$component")" -eq 0 ] && [ "$given" != true ]
+              then
+                gh_error "$label: no licence text (add it to $POLICY)"
+                problems=$((problems + 1))
+              fi
+            done < <(jq -c '.[]' "$root/$file")
+          done
+          [ "$problems" -eq 0 ] || gh_fail "$problems problem(s) in $total components"
+          gh_info "$total components, every licence accepted"
