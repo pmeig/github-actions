@@ -1,6 +1,6 @@
 name: rust setup
 description: >
-  install rustup when missing and the rust toolchain, then put cargo in the PATH of the following steps. The toolchain and its components
+  install rustup when missing and the rust toolchain, then put cargo in the PATH of the following steps (the components rust-src and rust-docs are always installed). The toolchain and its components
   are read from the rust-toolchain.toml of the workspace (actions/rust/toolchain/get); the inputs version and components override and complete them
 
 inputs:
@@ -68,7 +68,8 @@ runs:
         export PATH="$HOME/.cargo/bin:$PATH"
         # the components of the TOML file come as an array ('["rustfmt", "clippy"]')
         components=$(echo "$COMPONENTS" | tr -d '[]"' | tr ',' ' ')
-        args=()
+        # always rust-src and rust-docs: the actions licenses/rust/generate read the standard library from them
+        args=(-c rust-src -c rust-docs)
         for component in $components
         do
           args+=(-c "$component")

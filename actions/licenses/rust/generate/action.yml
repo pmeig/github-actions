@@ -1,7 +1,7 @@
 name: licenses rust generate
 description: >
-  list the crates linked into the binaries (normal dependencies, no proc-macro, build or dev ones, the workspace crates left out) with their licence,
-  authors and licence texts, as a JSON array [{name, version, licence, authors, ecosystem, texts}]. cargo must be in the PATH
+  list the crates linked into the binaries, and those of the Rust standard library for the target (normal dependencies, no proc-macro, build or dev ones, the workspace crates left out) with their licence,
+  authors and licence texts, as a JSON array [{name, version, licence, authors, ecosystem, texts}]. cargo and rustup must be in the PATH (actions/rust/setup); the components rust-src and rust-docs are added when missing, the minimal profile has neither
 inputs:
   workspace:
     default: '.'
@@ -74,5 +74,13 @@ runs:
             do
               dir=$(jq -r '.dir' <<< "$component")
               jq -c 'del(.dir)' <<< "$component" | licence_component "$dir"
-            done | jq -s 'sort_by(.name | ascii_downcase, .version)' > "$root/$OUTPUT"
+            done | jq -s 'sort_by([(.name | ascii_downcase), .version])' > "$root/$OUTPUT"
+          html="$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+          [ -f "$html" ] || rustup component add rust-docs > /dev/null 2>&1 || true
+          [ -f "$html" ] || gh_fail "COPYRIGHT-library.html not found in the toolchain (rust-docs component): $html"
+          std=$(licence_std_crates "${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}") || gh_fail "dependencies of the Rust standard library not read (rust-src component)"
+          licence_std "$html" "$std" "Rust standard library" > "$root/$OUTPUT.std"
+          jq -s 'add | sort_by([(.name | ascii_downcase), .version])' "$root/$OUTPUT" "$root/$OUTPUT.std" > "$root/$OUTPUT.all"
+          mv "$root/$OUTPUT.all" "$root/$OUTPUT"
+          rm "$root/$OUTPUT.std"
           gh_info "$(jq length "$root/$OUTPUT") crates in $OUTPUT"

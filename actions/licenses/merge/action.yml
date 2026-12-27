@@ -1,0 +1,81 @@
+name: licenses merge
+description: >
+  merge the components listed by any number of files (output of licenses/<language>/generate, or an already merged file) into one list
+  where each licence text is written once: the policy gives the texts of a component (`texts`), its note (`notes`) and the components
+  to add (`extras`). Writes {components, texts} and, optionally, the plain text of the notices
+inputs:
+  files:
+    required: true
+    description: >
+      files to merge, one per line, relative to the repository root; `path=Ecosystem` sets the ecosystem of the components that have none
+      (e.g. `licenses/rust-std.json=Rust standard library`)
+  policy:
+    required: true
+    description: >
+      JSON file of the policy, relative to the repository root: `texts` (component name to references `file:<path relative to the policy folder>`
+      or `crate:<name of another component>`), `notes` (component name to a note) and `extras` ({name, licence, note, from, texts}, `from` is
+      a component that must be in the files)
+  output:
+    default: 'licenses/notices.json'
+    required: false
+    description: 'merged JSON file, relative to the repository root'
+  text:
+    default: ''
+    required: false
+    description: 'plain text file of the notices, relative to the repository root; empty to not write it'
+  product:
+    default: 'This product'
+    required: false
+    description: 'name of the product in the header of the plain text'
+outputs:
+  file:
+    value: ${{ inputs.output }}
+    description: merged JSON file, relative to the repository root
+runs:
+  using: composite
+  steps:
+    - name: merge
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        FILES: ${{ inputs.files }}
+        POLICY: ${{ inputs.policy }}
+        OUTPUT: ${{ inputs.output }}
+        TEXT: ${{ inputs.text }}
+        PRODUCT: ${{ inputs.product }}
+      with:
+        sources: ${{ github.action_path }}/../licenses.sh
+        run: |
+          root="$GITHUB_WORKSPACE"
+          [ -f "$root/$POLICY" ] || gh_fail "policy not found: $POLICY"
+          work=$(mktemp -d)
+          count=0
+          while IFS= read -r line
+          do
+            line=$(tr -d '\r' <<< "$line")
+            [ -n "$line" ] || continue
+            path=${line%%=*}
+            ecosystem=Other
+            [[ "$line" != *=* ]] || ecosystem=${line#*=}
+            [ -f "$root/$path" ] || gh_fail "components not found: $path"
+            count=$((count + 1))
+            licence_load "$root/$path" "$ecosystem" > "$work/components-$count.json"
+          done <<< "$FILES"
+          jq -s 'add // []' "$work"/components-*.json > "$work/components.json"
+          folder=$(dirname "$root/$POLICY")
+          echo '{}' > "$work/texts.json"
+          for reference in $(jq -r '[(.texts // {})[][], ((.extras // [])[].texts // [])[]] | map(select(startswith("file:")) | .[5:]) | unique[]' "$root/$POLICY" | tr -d '\r')
+          do
+            [ -f "$folder/$reference" ] || gh_fail "text not found: $reference (next to $POLICY)"
+            jq --arg name "$reference" --rawfile text "$folder/$reference" '. + {($name): $text}' "$work/texts.json" > "$work/texts.next" &&
+              mv "$work/texts.next" "$work/texts.json"
+          done
+          mkdir -p "$(dirname "$root/$OUTPUT")"
+          jq "$MERGE_JQ" --slurpfile policy "$root/$POLICY" --slurpfile files "$work/texts.json" "$work/components.json" > "$root/$OUTPUT.tmp" ||
+            gh_fail "merge failed"
+          mv "$root/$OUTPUT.tmp" "$root/$OUTPUT"
+          if [ -n "$TEXT" ]
+          then
+            mkdir -p "$(dirname "$root/$TEXT")"
+            jq -r --arg product "$PRODUCT" "$RENDER_JQ" "$root/$OUTPUT" > "$root/$TEXT"
+          fi
+          gh_info "$(jq -r '"\(.components | length) components, \(.texts | length) texts"' "$root/$OUTPUT") in $OUTPUT"
