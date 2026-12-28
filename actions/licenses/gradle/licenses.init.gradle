@@ -1,0 +1,34 @@
+// Init script of actions/licenses/gradle/generate: registers the task `licensesModules` in the project -Dlicenses.project, which writes
+// the `group:name:version` of every module of the configuration -Dlicenses.configuration (transitive, sorted) to -Dlicenses.output
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
+allprojects { project ->
+    if (project.path == System.getProperty('licenses.project')) {
+        project.tasks.register('licensesModules') {
+            notCompatibleWithConfigurationCache('resolves the configuration when it runs')
+            doLast {
+                def configuration = System.getProperty('licenses.configuration')
+                def seen = new LinkedHashSet<ResolvedComponentResult>()
+                def walk
+                walk = { ResolvedComponentResult component ->
+                    if (seen.add(component)) {
+                        component.dependencies.each { dependency ->
+                            if (dependency instanceof UnresolvedDependencyResult) {
+                                throw new GradleException("unresolved: ${dependency.requested}", dependency.failure)
+                            } else if (dependency instanceof ResolvedDependencyResult && !dependency.constraint) {
+                                walk(dependency.selected)
+                            }
+                        }
+                    }
+                }
+                walk(project.configurations.getByName(configuration).incoming.resolutionResult.root)
+                def modules = seen.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
+                        .collect { "${it.group}:${it.module}:${it.version}".toString() }.unique().sort()
+                new File(System.getProperty('licenses.output')).text = modules.join('\n') + '\n'
+            }
+        }
+    }
+}

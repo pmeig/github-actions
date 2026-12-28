@@ -1,0 +1,93 @@
+name: licenses gradle generate
+description: >
+  list the Maven modules shipped by a gradle build (transitive modules of a configuration, e.g. releaseRuntimeClasspath; BOMs and multiplatform roots left out)
+  with their licence (read from the POM) and licence texts (read from the jar or aar), as a JSON array [{name, version, licence, ecosystem, texts}] where name is group:name.
+  What the artifacts embed is listed too: the Google Play sections (third_party_licenses) and the Rust crates (THIRD-PARTY-NOTICES.txt). The artifacts are downloaded
+  from the Maven repositories (curl, unzip and jq needed); the list of modules is also written, one group:name:version per line
+inputs:
+  workspace:
+    default: '.'
+    required: false
+    description: 'folder of the gradle build (settings.gradle), relative to the repository root'
+  project:
+    default: ':app'
+    required: false
+    description: 'gradle path of the project that ships the modules'
+  configuration:
+    default: 'releaseRuntimeClasspath'
+    required: false
+    description: 'configuration of the project that lists the modules shipped'
+  policy:
+    default: ''
+    required: false
+    description: >
+      JSON file of the policy (the one of licenses/check and licenses/merge may be used), relative to the repository root, optional: `aliases` (licence name of a POM
+      to the SPDX identifier, also applied to the label found in the Google Play sections: `Apache-2.0`, `MIT`, `Android Software Development Kit License`, `Play Core Software Development Kit Terms of Service` or `See the text`), `declared` (module group:name to the licence, for the POM that has none) and `licenceTexts` (licence identifier to the references
+      `file:<path relative to the policy folder>` or `play:<Google Play section>`, texts of the modules and crates that carry none)
+  output:
+    default: 'licenses/gradle.json'
+    required: false
+    description: 'JSON file written, relative to the repository root'
+  modules:
+    default: 'licenses/gradle-modules.txt'
+    required: false
+    description: 'text file written with the modules of the build (group:name:version, one per line), relative to the repository root'
+  ecosystem:
+    default: 'Android'
+    required: false
+    description: 'value of the field ecosystem of the modules'
+  repositories:
+    default: 'https://dl.google.com/dl/android/maven2 https://repo.maven.apache.org/maven2'
+    required: false
+    description: 'Maven repositories where the POM and the artifacts are downloaded, in the order tried, space separated'
+  cache:
+    default: ''
+    required: false
+    description: 'folder where the downloads are kept, default $HOME/.cache/pmeig-licenses/gradle'
+  gradlew:
+    default: './gradlew'
+    required: false
+    description: 'gradle command, relative to the workspace'
+  gradle-args:
+    default: '--no-daemon --console=plain --quiet'
+    required: false
+    description: 'arguments added to the gradle command'
+outputs:
+  file:
+    value: ${{ inputs.output }}
+    description: JSON file written, relative to the repository root
+  modules:
+    value: ${{ inputs.modules }}
+    description: text file of the modules, relative to the repository root
+runs:
+  using: composite
+  steps:
+    - name: generate
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
+        PROJECT: ${{ inputs.project }}
+        CONFIGURATION: ${{ inputs.configuration }}
+        POLICY: ${{ inputs.policy }}
+        OUTPUT: ${{ inputs.output }}
+        MODULES: ${{ inputs.modules }}
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+        REPOSITORIES: ${{ inputs.repositories }}
+        CACHE: ${{ inputs.cache }}
+        GRADLEW: ${{ inputs.gradlew }}
+        GRADLE_ARGS: ${{ inputs.gradle-args }}
+        INIT_SCRIPT: ${{ github.action_path }}/../licenses.init.gradle
+      with:
+        sources: ${{ github.action_path }}/../../licenses.sh ${{ github.action_path }}/../gradle.sh
+        run: |
+          root="$GITHUB_WORKSPACE"
+          cache=${CACHE:-$HOME/.cache/pmeig-licenses/gradle}
+          mkdir -p "$(dirname "$root/$OUTPUT")" "$(dirname "$root/$MODULES")" "$cache"
+          policy="$root/$POLICY"
+          [ -n "$POLICY" ] || { policy=$(mktemp); echo '{}' > "$policy"; }
+          [ -f "$policy" ] || gh_fail "policy not found: $POLICY"
+          (cd "$root/$WORKSPACE" &&
+            "$GRADLEW" -I "$INIT_SCRIPT" -Dlicenses.project="$PROJECT" -Dlicenses.configuration="$CONFIGURATION" -Dlicenses.output="$root/$MODULES" $GRADLE_ARGS "$PROJECT:licensesModules") ||
+            gh_fail "the modules of $PROJECT ($CONFIGURATION) were not listed"
+          licence_gradle_generate "$root/$MODULES" "$policy" "$root/$OUTPUT" "$ECOSYSTEM" "$REPOSITORIES" "$cache"
+          gh_info "$(jq length "$root/$OUTPUT") components in $OUTPUT"
