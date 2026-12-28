@@ -32,7 +32,7 @@ runs:
   steps:
     - name: gradle or properties file
       id: gradle
-      if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'gradle/gradle-daemon-jvm.properties') != '' }}
+      if: ${{ inputs.evaluate != 'true' && hashFiles(format('{0}/{1}', inputs.workspace || '.', inputs.file || 'gradle/gradle-daemon-jvm.properties')) != '' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         FILE: ${{ inputs.file || 'gradle/gradle-daemon-jvm.properties' }}
@@ -45,7 +45,7 @@ runs:
           gh_output 'value' "$(ignore_placeholder "$value")"
     - name: pom.xml
       id: pom
-      if: ${{ inputs.evaluate != 'true' && hashFiles(inputs.file || 'pom.xml') != '' }}
+      if: ${{ inputs.evaluate != 'true' && hashFiles(format('{0}/{1}', inputs.workspace || '.', inputs.file || 'pom.xml')) != '' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         FILE: ${{ inputs.file || 'pom.xml' }}
