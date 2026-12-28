@@ -38,6 +38,8 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: dependency mirror
+      uses: pmeig/github-actions/actions/mirror/setup@main
     - name: Set up JDK
       uses: actions/setup-java@v5
       with:

@@ -28,13 +28,18 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: dependency mirror
+      id: mirror
+      uses: pmeig/github-actions/actions/mirror/setup@main
     - name: start the container
       id: container
       uses: pmeig/github-actions/actions/shell@main
       env:
         IMAGE: ${{ inputs.image }}
         ENVIRONMENT: ${{ inputs.env }}
+        MIRROR: ${{ steps.mirror.outputs.url }}
       with:
+        sources: ${{ github.action_path }}/../../mirror/setup/mirror.sh
         run: |
           set -euo pipefail
           name="playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
@@ -46,6 +51,7 @@ runs:
           # the label of the job: docker/cleanup removes the container even when this action was killed
           docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" --ipc=host \
             -e CI=true -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "${args[@]}" "$IMAGE" sleep 3600 > /dev/null
+          [ -z "$MIRROR" ] || mirror_connect "$name" "$MIRROR" || echo "[mirror] the test container cannot reach $MIRROR: official registry"
           gh_output 'name' "$name"
     - name: copy the sources
       uses: pmeig/github-actions/actions/shell@main
@@ -64,11 +70,16 @@ runs:
       env:
         NAME: ${{ steps.container.outputs.single }}
         WD: ${{ inputs.working-directory }}
+        MIRROR: ${{ steps.mirror.outputs.url }}
       with:
         run: |
           status=0
-          docker exec -i -w /repo -e WD "$NAME" bash -s <<'SCRIPT' || status=$?
+          docker exec -i -w /repo -e WD -e MIRROR "$NAME" bash -s <<'SCRIPT' || status=$?
           set -euo pipefail
+          if [ -n "$MIRROR" ] && node -e 'fetch(process.argv[1], { signal: AbortSignal.timeout(2000) }).then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$MIRROR/healthz"
+          then
+            export npm_config_registry="$MIRROR/npm/" NO_PROXY="${NO_PROXY:+$NO_PROXY,}dep-mirror"
+          fi
           cd "$WD"
           npm ci --no-audit --no-fund
           npm run typecheck

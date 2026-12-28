@@ -17,18 +17,35 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: dependency mirror
+      id: mirror
+      uses: pmeig/github-actions/actions/mirror/setup@main
     - name: install command line tools
       shell: bash
       env:
         VERSION: ${{ inputs.cmdline-tools-version }}
         PACKAGES: ${{ inputs.packages }}
+        MIRROR: ${{ steps.mirror.outputs.url }}
       run: |
         sdk="${ANDROID_HOME:-$HOME/android-sdk}"
         tools="$sdk/cmdline-tools/latest"
         if [ ! -x "$tools/bin/sdkmanager" ]
         then
           archive="$RUNNER_TEMP/cmdline-tools.zip"
-          curl -fsSL -o "$archive" "https://dl.google.com/android/repository/commandlinetools-linux-${VERSION}_latest.zip"
+          zip="commandlinetools-linux-${VERSION}_latest.zip"
+          repository=https://dl.google.com/android/repository
+          fetched=false
+          if [ -n "$MIRROR" ]
+          then
+            # the mirror only when its file has the checksum Google publishes
+            sha=$(curl -fsSL -m 60 "$repository/repository2-3.xml" | grep -B2 "<url>$zip</url>" \
+              | sed -n 's/.*<checksum type="sha1">\([0-9a-f]*\)<.*/\1/p' || true)
+            if [ -n "$sha" ] && curl -fsS -m 600 -o "$archive" "$MIRROR/android/$zip" && echo "$sha  $archive" | sha1sum -c --status
+            then
+              fetched=true
+            fi
+          fi
+          $fetched || curl -fsSL -o "$archive" "$repository/$zip"
           extract="$RUNNER_TEMP/cmdline-tools"
           rm -rf "$extract"
           mkdir -p "$extract" "$sdk/cmdline-tools"
