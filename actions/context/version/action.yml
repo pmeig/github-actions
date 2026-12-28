@@ -19,19 +19,19 @@ inputs:
 
 outputs:
   semver:
-    value: ${{ fromJSON(steps.fragment.outputs.json).version }}
+    value: ${{ fromJSON(steps.fragment.outputs.json || '{}').version }}
     description: version without suffix
   release-suffix:
     value: ${{ steps.release-suffix.outputs.value }}
     description: suffix use for environment
   suffix:
-    value: ${{ fromJSON(steps.fragment.outputs.json).suffix }}
+    value: ${{ fromJSON(steps.fragment.outputs.json || '{}').suffix }}
     description: current suffix on version extracted
   version:
-    value: ${{ fromJSON(steps.fragment.outputs.json).version }}${{ fromJSON(steps.fragment.outputs.json).suffix }}
+    value: ${{ fromJSON(steps.fragment.outputs.json || '{}').version }}${{ fromJSON(steps.fragment.outputs.json || '{}').suffix }}
     description: current version with suffix
   release:
-    value: ${{ fromJSON(steps.fragment.outputs.json).version }}${{ steps.release-suffix.outputs.value }}
+    value: ${{ fromJSON(steps.fragment.outputs.json || '{}').version }}${{ steps.release-suffix.outputs.value }}
     description: version with suffix
 
 runs:
@@ -115,7 +115,7 @@ runs:
           fi
     - name: release suffix
       id: release-suffix
-      if: ${{ fromJSON(steps.fragment.outputs.json).suffix }}
+      if: ${{ fromJSON(steps.fragment.outputs.json || '{}').suffix }}
       uses: pmeig/github-actions/actions/context/version/suffix@main
       with:
         env: ${{ inputs.env }}

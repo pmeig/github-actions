@@ -66,10 +66,10 @@ outputs:
     value: ${{ steps.boot.outputs.single }}
     description: ADB serials (<ip>:5555), separated by commas
   network:
-    value: ${{ fromJSON(steps.network.outputs.json).network }}
+    value: ${{ fromJSON(steps.network.outputs.json || '{}').network }}
     description: Docker network shared by the runner and the Redroid containers
   label:
-    value: ${{ fromJSON(steps.network.outputs.json).label }}
+    value: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
     description: Docker label for the containers and network, for redroid/stop
 
 runs:
@@ -153,8 +153,8 @@ runs:
         COUNT: ${{ inputs.count }}
         MEMORY_PER_DEVICE: ${{ inputs.memory-per-device }}
         CPUS_PER_DEVICE: ${{ inputs.cpus-per-device }}
-        CPUS: ${{ fromJSON(steps.host.outputs.json).cpus }}
-        AVAILABLE: ${{ fromJSON(steps.host.outputs.json).available }}
+        CPUS: ${{ fromJSON(steps.host.outputs.json || '{}').cpus }}
+        AVAILABLE: ${{ fromJSON(steps.host.outputs.json || '{}').available }}
       with:
         run: |
           set -Eeuo pipefail
@@ -189,9 +189,9 @@ runs:
         HEIGHT: ${{ inputs.height }}
         DPI: ${{ inputs.dpi }}
         STAGGER: ${{ inputs.stagger }}
-        NETWORK: ${{ fromJSON(steps.network.outputs.json).network }}
-        LABEL: ${{ fromJSON(steps.network.outputs.json).label }}
-        SUFFIX: ${{ fromJSON(steps.network.outputs.json).suffix }}
+        NETWORK: ${{ fromJSON(steps.network.outputs.json || '{}').network }}
+        LABEL: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
+        SUFFIX: ${{ fromJSON(steps.network.outputs.json || '{}').suffix }}
       with:
         run: |
           set -Eeuo pipefail

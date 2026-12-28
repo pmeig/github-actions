@@ -124,19 +124,19 @@ inputs:
 
 outputs:
   count:
-    value: ${{ fromJSON(steps.capacity.outputs.json).count }}
+    value: ${{ fromJSON(steps.capacity.outputs.json || '{}').count }}
     description: number of emulators started (the number wanted, scaled down to the capacity of the host)
   devices:
     value: ${{ steps.boot.outputs.single }}
     description: adb serials of the emulators (<ip>:5555), separated by comma
   network:
-    value: ${{ fromJSON(steps.network.outputs.json).network }}
+    value: ${{ fromJSON(steps.network.outputs.json || '{}').network }}
     description: Docker network of the emulators and the runner
   api:
     value: ${{ inputs.android-api }}
     description: Android API level of the emulators
   label:
-    value: ${{ fromJSON(steps.network.outputs.json).label }}
+    value: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
     description: Docker label of the containers started (for android/emulator/stop or docker/cleanup)
 
 runs:
@@ -254,7 +254,7 @@ runs:
         IMAGE_TYPE: ${{ inputs.image-type }}
         IMAGE_TIMEOUT: ${{ inputs.image-timeout }}
         ACTION_PATH: ${{ github.action_path }}
-        label: ${{ fromJSON(steps.network.outputs.json).label }}
+        label: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
       with:
         sources: ${{ steps.tools.outputs.path }}
         run: |
@@ -269,12 +269,12 @@ runs:
       env:
         IMAGE: ${{ steps.image.outputs.single }}
         DEVICE: ${{ inputs.device }}
-        EMULATOR_ARGS: ${{ fromJSON(steps.gpu.outputs.json).args }}
+        EMULATOR_ARGS: ${{ fromJSON(steps.gpu.outputs.json || '{}').args }}
         SNAPSHOT: ${{ inputs.snapshot }}
         SNAPSHOT_TIMEOUT: ${{ inputs.snapshot-timeout }}
         ANDROID_API: ${{ inputs.android-api }}
-        GPU_ENABLED: ${{ fromJSON(steps.gpu.outputs.json).enabled }}
-        label: ${{ fromJSON(steps.network.outputs.json).label }}
+        GPU_ENABLED: ${{ fromJSON(steps.gpu.outputs.json || '{}').enabled }}
+        label: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
       with:
         sources: ${{ steps.tools.outputs.path }} ${{ github.action_path }}/emulator.sh
         run: |
@@ -289,15 +289,15 @@ runs:
       id: containers
       uses: pmeig/github-actions/actions/shell@main
       env:
-        IMAGE: ${{ fromJSON(steps.snapshot.outputs.json).image }}
-        EMULATOR_ARGS: ${{ fromJSON(steps.snapshot.outputs.json).args }}
+        IMAGE: ${{ fromJSON(steps.snapshot.outputs.json || '{}').image }}
+        EMULATOR_ARGS: ${{ fromJSON(steps.snapshot.outputs.json || '{}').args }}
         DEVICE: ${{ inputs.device }}
-        COUNT: ${{ fromJSON(steps.capacity.outputs.json).count }}
-        MEMORY_PER: ${{ fromJSON(steps.capacity.outputs.json).memory }}
+        COUNT: ${{ fromJSON(steps.capacity.outputs.json || '{}').count }}
+        MEMORY_PER: ${{ fromJSON(steps.capacity.outputs.json || '{}').memory }}
         STAGGER: ${{ inputs.stagger }}
-        GPU_ENABLED: ${{ fromJSON(steps.gpu.outputs.json).enabled }}
-        network: ${{ fromJSON(steps.network.outputs.json).network }}
-        label: ${{ fromJSON(steps.network.outputs.json).label }}
+        GPU_ENABLED: ${{ fromJSON(steps.gpu.outputs.json || '{}').enabled }}
+        network: ${{ fromJSON(steps.network.outputs.json || '{}').network }}
+        label: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
       with:
         sources: ${{ github.action_path }}/emulator.sh
         run: |
@@ -320,8 +320,8 @@ runs:
       env:
         NAMES: ${{ steps.containers.outputs.single }}
         TIMEOUT: ${{ inputs.timeout }}
-        network: ${{ fromJSON(steps.network.outputs.json).network }}
-        label: ${{ fromJSON(steps.network.outputs.json).label }}
+        network: ${{ fromJSON(steps.network.outputs.json || '{}').network }}
+        label: ${{ fromJSON(steps.network.outputs.json || '{}').label }}
       with:
         sources: ${{ steps.tools.outputs.path }}
         # android is ready when it says so (adb), not when the image says so: its own check gives up after 5 minutes,

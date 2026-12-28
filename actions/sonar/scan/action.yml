@@ -61,7 +61,7 @@ inputs:
 
 outputs:
   reports:
-    value: ${{ steps.reports.outputs.json && fromJSON(steps.reports.outputs.json).reports || '' }}
+    value: ${{ steps.reports.outputs.json && fromJSON(steps.reports.outputs.json || '{}').reports || '' }}
     description: 'the reports of an assembled scan, one word `property=path` per item, on one line separated by spaces, read back with `for item in $REPORTS` then `gh_restore_space` (a space in a path is encoded as `~`; empty without fragment nor coverage input)'
 
 runs:
@@ -140,7 +140,7 @@ runs:
       env:
         PROPERTIES: ${{ inputs.properties }}
         FRAGMENTS: ${{ inputs.fragments }}
-        FILES: ${{ fromJSON(steps.collect.outputs.json).files }}
+        FILES: ${{ fromJSON(steps.collect.outputs.json || '{}').files }}
         KEY: ${{ inputs.key }}
         JACOCO_COVERAGE: ${{ steps.jacoco.outputs.csv }}
         JAVASCRIPT_COVERAGE: ${{ steps.javascript.outputs.csv }}
@@ -184,12 +184,12 @@ runs:
           gh_output extra "$extra_list"
     - name: read the fragments
       id: merged
-      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      if: ${{ fromJSON(steps.prepare.outputs.json || '{}').assembled == 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         PROPERTIES: ${{ inputs.properties }}
-        FILES: ${{ fromJSON(steps.collect.outputs.json).files }}
-        EXTRA: ${{ fromJSON(steps.prepare.outputs.json).extra }}
+        FILES: ${{ fromJSON(steps.collect.outputs.json || '{}').files }}
+        EXTRA: ${{ fromJSON(steps.prepare.outputs.json || '{}').extra }}
       with:
         run: |
           set -uo pipefail
@@ -212,7 +212,7 @@ runs:
           set +f
           gh_output 'path' "$merged"
     - name: merge the fragments into the properties file
-      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      if: ${{ fromJSON(steps.prepare.outputs.json || '{}').assembled == 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         PROPERTIES: ${{ inputs.properties }}
@@ -230,7 +230,7 @@ runs:
           cat "$properties"
     - name: list the reports
       id: reports
-      if: ${{ fromJSON(steps.prepare.outputs.json).assembled == 'true' }}
+      if: ${{ fromJSON(steps.prepare.outputs.json || '{}').assembled == 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         PROPERTIES: ${{ inputs.properties }}

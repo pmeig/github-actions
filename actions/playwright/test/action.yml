@@ -22,7 +22,7 @@ inputs:
 
 outputs:
   report:
-    value: ${{ fromJSON(steps.run.outputs.json).report }}
+    value: ${{ fromJSON(steps.run.outputs.json || '{}').report }}
     description: path of the JUnit report copied back
 
 runs:
@@ -79,7 +79,7 @@ runs:
           gh_output 'report' "$WD/test-results/junit.xml"
     - name: check the junit report
       id: junit
-      if: ${{ fromJSON(steps.run.outputs.json).status == '0' }}
+      if: ${{ fromJSON(steps.run.outputs.json || '{}').status == '0' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         NAME: ${{ steps.container.outputs.single }}
@@ -115,7 +115,7 @@ runs:
     - name: result of the tests
       uses: pmeig/github-actions/actions/shell@main
       env:
-        STATUS: ${{ steps.junit.outputs.single || fromJSON(steps.run.outputs.json).status }}
+        STATUS: ${{ steps.junit.outputs.single || fromJSON(steps.run.outputs.json || '{}').status }}
       with:
         run: |
           [ "$STATUS" = 0 ] || { echo "::error title=playwright::the e2e tests failed (exit $STATUS)"; exit 1; }

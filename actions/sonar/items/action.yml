@@ -9,10 +9,10 @@ inputs:
 
 outputs:
   items:
-    value: ${{ fromJSON(steps.items.outputs.json).items }}
+    value: ${{ fromJSON(steps.items.outputs.json || '{}').items }}
     description: the items on one line separated by spaces, read back with `for item in $ITEMS` (passed through env); a space inside an item is encoded as `~` (restore it with `gh_restore_space '~'`); empty without item
   csv:
-    value: ${{ fromJSON(steps.items.outputs.json).csv }}
+    value: ${{ fromJSON(steps.items.outputs.json || '{}').csv }}
     description: the items separated by commas
 
 runs:

@@ -1,4 +1,4 @@
-"""Checks every action manifest: strict YAML (no duplicate key) and every inputs.x declared.
+"""Checks every action manifest: strict YAML (no duplicate key), every inputs.x declared, every fromJSON of a step output guarded.
 
 python3 - <actions folder> < actions/manifests.py
 """
@@ -27,6 +27,9 @@ Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
 
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 INPUT = re.compile(r"(?<![\w.-])inputs(?:\.([\w-]+)|\[\s*'([^']+)'\s*\])")
+# a composite action with a nested post step has its expressions evaluated again in the post phase, where the step
+# outputs are empty: fromJSON('') fails the job, write fromJSON(steps.x.outputs.json || '{}')
+UNGUARDED = re.compile(r"fromJSON\(\s*steps\.[\w-]+\.outputs\.[\w-]+\s*\)")
 
 
 def expressions(value, key=None):
@@ -55,7 +58,9 @@ def problems(path):
         for expression in expressions(part)
         for dotted, quoted in INPUT.findall(expression)
     }
-    return [f"inputs.{name} is used but not declared" for name in sorted(used) if name.lower() not in declared]
+    found = [f"inputs.{name} is used but not declared" for name in sorted(used) if name.lower() not in declared]
+    unguarded = {match for expression in expressions(manifest) for match in UNGUARDED.findall(expression)}
+    return found + [f"{match} without fallback (|| '{{}}')" for match in sorted(unguarded)]
 
 
 root = pathlib.Path(sys.argv[1])

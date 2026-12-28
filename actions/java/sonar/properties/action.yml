@@ -131,11 +131,11 @@ runs:
           echo "sonar.coverage.exclusions=**/configuration/**,**/model/**,**/properties/**,**/src/test/**,**/*Configuration.*,**/*Properties.*,**/exception/**,**/*Exception.*,**/*Helper.*,**/helper/**$other" >> sonar-project.properties
 
     - name: create plugin lombok
-      if: ${{ inputs.plugin-lombok == 'true' && fromJSON(steps.sonar.outputs.json).lombok != '' }}
+      if: ${{ inputs.plugin-lombok == 'true' && fromJSON(steps.sonar.outputs.json || '{}').lombok != '' }}
       id: lombok
       uses: pmeig/github-actions/actions/shell@main
       env:
-        TARGET: ${{ fromJSON(steps.sonar.outputs.json).lombok }}
+        TARGET: ${{ fromJSON(steps.sonar.outputs.json || '{}').lombok }}
       with:
         workspace: ${{ inputs.workspace }}
         run: |

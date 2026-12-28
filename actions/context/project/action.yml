@@ -12,10 +12,10 @@ outputs:
     value: ${{ steps.modules.outputs.single }}${{ inputs.modules }}
     description: modules analysed, separated by spaces (the input modules, or the folders found with a manifest), a space inside a path encoded as `~`
   types:
-    value: ${{ fromJSON(steps.type.outputs.json).value }}
+    value: ${{ fromJSON(steps.type.outputs.json || '{}').value }}
     description: JSON object grouping the modules by kind (android, gradle, maven, node, rust), each one a list of `{type, path}` with the path of its manifest
   json:
-    value: ${{ fromJSON(steps.type.outputs.json).modules }}
+    value: ${{ fromJSON(steps.type.outputs.json || '{}').modules }}
     description: JSON array with one `{name, type}` per module, name is the kind (android, gradle, maven, node, rust) and type the build tool
 
 runs:
