@@ -1,4 +1,4 @@
-# Downloads of a job through the cache mirror of the self-hosted runners (container dep-mirror). Run by actions/mirror/setup;
+# Dependency downloads of a job through the cache mirror of the self-hosted runners (container dep-mirror). Run by actions/mirror/setup;
 # sourced (functions only) by the actions that start their own containers. Where the mirror does not answer (GitHub-hosted
 # runners, mirror stopped) nothing is redirected: every tool keeps its official source.
 
@@ -43,44 +43,6 @@ XML
   [[ " ${MAVEN_ARGS:-} " == *" $settings "* ]] || set_env MAVEN_ARGS "${MAVEN_ARGS:+$MAVEN_ARGS }-gs $settings"
 }
 
-# the wrapper keeps a distribution already in its folder instead of downloading it: it is put there from the mirror once its
-# sha256 matches the one published by services.gradle.org (the files of the repository are not touched)
-gradle_distributions() {
-  local properties url file hash dir sha part
-  command -v python3 > /dev/null || return 0
-  while IFS= read -r properties
-  do
-    url=$(sed -n 's/^distributionUrl=//p' "$properties" | tr -d '\\\r')
-    [[ "$url" =~ ^https://services\.gradle\.org/distributions/(gradle-[A-Za-z0-9.+-]+\.zip)$ ]] || continue
-    file=${BASH_REMATCH[1]}
-    # folder of the wrapper: base 36 of the md5 of the URL
-    hash=$(python3 -c 'import hashlib, sys
-n = int(hashlib.md5(sys.argv[1].encode()).hexdigest(), 16)
-s = ""
-while n:
-    n, r = divmod(n, 36)
-    s = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + s
-print(s)' "$url")
-    dir="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/${file%.zip}/$hash"
-    if [ -f "$dir/$file.ok" ] || [ -f "$dir/$file" ]
-    then
-      continue
-    fi
-    sha=$(curl -fsSL -m 30 "$url.sha256" 2> /dev/null || true)
-    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "[mirror] no checksum of $file: the wrapper downloads it itself"; continue; }
-    mkdir -p "$dir"
-    part="${dir:?}/${file:?}.mirror"
-    if curl -fsS -m 600 -o "$part" "$1/gradle/$file" && echo "$sha  $part" | sha256sum -c --status
-    then
-      mv "$part" "$dir/$file"
-      echo "[mirror] $file taken from $1 (sha256 checked)"
-    else
-      rm -f -- "${part:?}"
-      echo "[mirror] $file not available on $1: the wrapper downloads it itself"
-    fi
-  done < <(find "$GITHUB_WORKSPACE" -maxdepth 6 -path '*/gradle/wrapper/gradle-wrapper.properties' -not -path '*/node_modules/*' 2> /dev/null)
-}
-
 main() {
   local base=${MIRROR_URL:-${DEP_MIRROR_URL:-http://dep-mirror}} up='' cargo
   base=${base%/}
@@ -108,7 +70,6 @@ main() {
 
   echo "[mirror] downloads through $up"
   maven "$up"
-  [ -n "${RUSTUP_DIST_SERVER:-}" ] || set_env RUSTUP_DIST_SERVER "$up/rustup"
   # Robolectric downloads android-all itself, past Gradle and its mirror init script
   [[ "${JAVA_TOOL_OPTIONS:-}" == *robolectric.dependency.repo.url=* ]] \
     || set_env JAVA_TOOL_OPTIONS "${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Drobolectric.dependency.repo.url=$up/maven2"
@@ -117,7 +78,6 @@ main() {
     mkdir -p "$(dirname "$cargo")"
     cargo_config "$up" > "$cargo"
   fi
-  gradle_distributions "$up"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]
