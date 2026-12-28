@@ -10,6 +10,7 @@ job (runner container) --docker socket--> host Docker --> emulator containers (a
                                               |
                       image: budtmo/docker-android:emulator_14.0   (android-api 34, default)
                          or  android-emulator:api<api>            (built from docker/Dockerfile, shared with docker compose)
+                         or  android-emulator:api<api>-<type>     (the same with another `image-type` than google_apis)
                                               |
                       snapshot (optional): pmeig-emulator-warm:<hash of image id, device, args>
 ```
@@ -42,3 +43,50 @@ Adapted from https://github.com/Hashim-K/android-agent-lab (MIT).
     emulator-args: '-memory 3072 -no-audio -no-boot-anim'
     snapshot: 'true'
 ```
+
+## System image: `image-type`
+
+`system-images;android-<api>;<image-type>;x86_64`, installed by `docker/Dockerfile` (build argument `ANDROID_IMAGE_TYPE`)
+and given to budtmo's launcher (`EMULATOR_IMG_TYPE`), so not with `android-api: '34'` (budtmo's image as it is).
+Another kind than `google_apis` is another image, `android-emulator:api<api>-<image-type>`, with its own lock and its own
+snapshot; `google_apis` keeps the tag `android-emulator:api<api>`.
+
+| `image-type` | What it is | Download, API 36 |
+|---|---|---|
+| `google_apis` (default) | AOSP with the Google Play services and Google apps | 1.9 GB |
+| `default` | plain AOSP (`sdk_phone64_x86_64`): no Google app or service | 0.85 GB |
+| `aosp_atd`, `google_atd` | Automated Test Device (`sdk_slim_x86_64`, `sdk_gslim_x86_64`), made for instrumented tests | 0.75 GB, 0.86 GB |
+
+Contents read in the images of API 36 (`default` rev 2, `aosp_atd` and `google_atd` rev 1):
+
+- `default` has what `google_apis` has less the Google layer: Settings, the system file picker (DocumentsUI), System UI,
+  the launcher, the permission dialogs, the WebView, a keyboard. An app that does not call the Google Play services
+  runs its flows on it.
+- `aosp_atd` has **no Settings app, no DocumentsUI, no System UI and no launcher** (a `FakeSystemApp` stands in), and
+  its `build.prop` sets `debug.hwui.drawing_enabled=0`: nothing is drawn, the screenshots are black. A flow that opens
+  the settings of the app, picks or saves a file with the system picker, or keeps screenshots fails on it.
+- `google_atd` is the same with the Google Play services and Google's file picker (DocumentsUIGoogle): still no
+  Settings app, no System UI, nothing drawn.
+- API 36.1 only exists as `google_apis`.
+
+The launcher of budtmo waits for a focused window named `...LauncherActivity` before it writes `READY` in
+`device_status`: the launcher of `default` (Launcher3) is not named so and the ATD images have none, so `device_status`
+may never say `READY` with them. This action does not read it to know that Android booted (adb does), only to print a
+diagnostic.
+
+Not run yet on a Docker host with another kind than `google_apis`: the first run tells whether Android 16 still needs
+`-memory 3072` without the Google Play services.
+
+```yaml
+- uses: pmeig/github-actions/actions/android/emulator@main
+  with:
+    android-api: '36'
+    image-type: 'default'
+```
+
+## Screen: `screen`
+
+`screen: '<width>x<height>@<dpi>'` runs `wm size` and `wm density` on each emulator once it is up. The emulator keeps
+the screen of `device` (`Samsung Galaxy S10`: 1440x3040 at 550 dpi) and Android scales what it drew: the apps draw
+fewer pixels, the layout is the same when the density follows the size (`720x1520@275` is the same 419x884 dp with a
+quarter of the pixels). It is applied after the boot, so it is not part of the snapshot.

@@ -35,6 +35,16 @@ inputs:
     required: false
     default: '34'
     description: API level of the system image (see android/emulator)
+  image-type:
+    required: false
+    default: 'google_apis'
+    description: >
+      kind of system image: 'google_apis', 'default' (plain AOSP, lighter, for an app that does not need the Google
+      Play services), 'aosp_atd' or 'google_atd' (see android/emulator)
+  screen:
+    required: false
+    default: ''
+    description: "'<width>x<height>@<dpi>' Android draws at, empty = the screen of the device (see android/emulator)"
   prepare-script:
     required: false
     default: ''
@@ -112,6 +122,8 @@ runs:
       with:
         count: ${{ inputs.devices }}
         android-api: ${{ inputs.android-api }}
+        image-type: ${{ inputs.image-type }}
+        screen: ${{ inputs.screen }}
         memory-per-emulator: ${{ inputs.memory-per-emulator }}
         apk: ${{ inputs.apk-path }}
     - name: prepare the devices

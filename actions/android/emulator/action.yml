@@ -41,6 +41,16 @@ inputs:
       36.1 = Android 16) an image is built once per Docker host from docker/Dockerfile (budtmo has no tag above 14) on
       top of `image`, tagged pmeig-emulator:android<api>-<hash of the Dockerfile>. The snapshot (see `snapshot`) is
       built once per API level, as its hash includes the image tag.
+  image-type:
+    required: false
+    default: 'google_apis'
+    description: >
+      kind of Android system image (system-images;android-<api>;<image-type>;x86_64): 'google_apis' (default, with the
+      Google Play services), 'default' (plain AOSP, no Google app or service: lighter, for an app that does not need
+      them), 'aosp_atd' or 'google_atd' (Automated Test Device: no Settings app, no System UI and nothing drawn on the
+      screen, so black screenshots; see the README). Another one than 'google_apis' needs an `android-api` built
+      from docker/Dockerfile (not '34') and is another image (android-emulator:api<api>-<image-type>), with its own
+      snapshot. Android 16: every kind exists for '36', only 'google_apis' for '36.1'.
   image-timeout:
     required: false
     default: '1200'
@@ -65,6 +75,15 @@ inputs:
     required: false
     default: 'true'
     description: "'true' disables the soft keyboards: they would hide the bottom of the screens"
+  screen:
+    required: false
+    default: ''
+    description: >
+      '<width>x<height>@<dpi>' sets the size and the density Android draws at (`wm size`, `wm density`) once the
+      emulators are up; empty (default) keeps the screen of `device`. Half the pixels of the device in each direction
+      with half its density keeps the same layout (the same size in dp) with a quarter of the pixels to draw:
+      '720x1520@275' for the default 'Samsung Galaxy S10' (1440x3040@550). The emulator still shows its own screen
+      size: Android scales what it drew.
   timeout:
     required: false
     default: '900'
@@ -128,9 +147,26 @@ runs:
       uses: pmeig/github-actions/actions/android/tools@main
     - name: check the Docker host
       uses: pmeig/github-actions/actions/shell@main
+      env:
+        ANDROID_API: ${{ inputs.android-api }}
+        IMAGE_TYPE: ${{ inputs.image-type }}
+        SCREEN: ${{ inputs.screen }}
       with:
         run: |
           command -v adb > /dev/null || gh_fail "adb not found: run android/setup (platform-tools) first"
+          # the inputs are checked before anything is started
+          case "$IMAGE_TYPE" in
+            google_apis|default|aosp_atd|google_atd) ;;
+            *) gh_fail "image-type '$IMAGE_TYPE' is not supported (google_apis, default, aosp_atd or google_atd)" ;;
+          esac
+          if [ "$IMAGE_TYPE" != 'google_apis' ] && [ "$ANDROID_API" == '34' ]
+          then
+            gh_fail "image-type '$IMAGE_TYPE' needs an android-api built from docker/Dockerfile (33, 35, 36): '34' is the image of budtmo as it is, with google_apis"
+          fi
+          if [ -n "$SCREEN" ] && ! [[ "$SCREEN" =~ ^[1-9][0-9]*x[1-9][0-9]*@[1-9][0-9]*$ ]]
+          then
+            gh_fail "screen '$SCREEN' is not '<width>x<height>@<dpi>' (720x1520@275)"
+          fi
           if ! docker run --rm --device /dev/kvm busybox true > /dev/null 2>&1
           then
             gh_fail "the Docker host has no /dev/kvm: an Android emulator needs hardware acceleration (enable KVM on the host of the runners)"
@@ -215,6 +251,7 @@ runs:
       env:
         IMAGE: ${{ inputs.image }}
         ANDROID_API: ${{ inputs.android-api }}
+        IMAGE_TYPE: ${{ inputs.image-type }}
         IMAGE_TIMEOUT: ${{ inputs.image-timeout }}
         ACTION_PATH: ${{ github.action_path }}
         label: ${{ fromJSON(steps.network.outputs.json).label }}
@@ -330,10 +367,17 @@ runs:
         APK: ${{ inputs.apk }}
         PORTS: ${{ inputs.reverse-ports }}
         KEYBOARD: ${{ inputs.disable-keyboard }}
+        SCREEN: ${{ inputs.screen }}
       with:
         run: |
           for serial in ${DEVICES//,/ }
           do
+            if [ -n "$SCREEN" ]
+            then
+              # what Android draws: fewer pixels for the renderer, the same layout when the density follows the size
+              adb -s "$serial" shell wm size "${SCREEN%@*}" > /dev/null
+              adb -s "$serial" shell wm density "${SCREEN#*@}" > /dev/null
+            fi
             if [ -n "$APK" ]
             then
               # Android 16 may restart its system server once after the boot: the install is retried until the package service answers

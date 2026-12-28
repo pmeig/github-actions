@@ -1,7 +1,7 @@
 # Shell functions of the android actions, only definitions: source it, nothing runs.
-# The emulator ones read and set variables of the caller (IMAGE, EMULATOR_ARGS, DEVICE, ANDROID_API, SNAPSHOT_TIMEOUT,
-# IMAGE_TIMEOUT, ACTION_PATH, label, gpu_docker, GITHUB_RUN_ID, GITHUB_JOB, RUNNER_NAME): call them from the step that
-# starts the emulators.
+# The emulator ones read and set variables of the caller (IMAGE, EMULATOR_ARGS, DEVICE, ANDROID_API, IMAGE_TYPE,
+# SNAPSHOT_TIMEOUT, IMAGE_TIMEOUT, ACTION_PATH, label, gpu_docker, GITHUB_RUN_ID, GITHUB_JOB, RUNNER_NAME): call them
+# from the step that starts the emulators.
 
 # diagnostic of a Redroid device that does not come up. <container> [serial]
 redroid_diagnose() {
@@ -148,9 +148,11 @@ warm_image() {
 }
 
 # Android above 14: image built from docker/Dockerfile (budtmo has no tag above 14), once per Docker host and per
-# API level; its tag is android-emulator:api<API> (the one of docker compose build android-emulator), rebuilt when the label dockerfile.hash differs from the hash of this Dockerfile
+# API level; its tag is android-emulator:api<API> (the one of docker compose build android-emulator), rebuilt when the label dockerfile.hash differs from the hash of this Dockerfile.
+# IMAGE_TYPE (default google_apis) is the kind of system image: another one is another image, android-emulator:api<API>-<IMAGE_TYPE>
 build_api_image() {
   local built=reused hash dir="$ACTION_PATH/docker" version tag lock deadline=$((SECONDS + IMAGE_TIMEOUT)) locked=1 created
+  local type="${IMAGE_TYPE:-google_apis}" suffix=''
   case "$ANDROID_API" in
     33) version=13.0 ;;
     35) version=15.0 ;;
@@ -158,8 +160,9 @@ build_api_image() {
     *) echo "::error::android-api '$ANDROID_API' is not supported (34 or 33 and 35 to 36.1)"; return 1 ;;
   esac
   hash=$(sha1sum < "$dir/Dockerfile" | cut -c1-12)
-  tag="android-emulator:api${ANDROID_API}"
-  lock="pmeig-image-lock-api${ANDROID_API}"
+  [ "$type" != 'google_apis' ] && suffix="-$type"
+  tag="android-emulator:api${ANDROID_API}${suffix}"
+  lock="pmeig-image-lock-api${ANDROID_API}${suffix}"
   # current = exists and was not built from another Dockerfile (an image built by hand with compose has no label: kept)
   image_current() {
     local current
@@ -187,13 +190,14 @@ build_api_image() {
   then
     if ! image_current
     then
-      echo "building the image $tag (Android API $ANDROID_API, once per Docker host)"
-      docker build --label "dockerfile.hash=$hash" --build-arg "ANDROID_API=$ANDROID_API" --build-arg "ANDROID_VERSION=$version" -t "$tag" "$dir" > /dev/null \
+      echo "building the image $tag (Android API $ANDROID_API, system image $type, once per Docker host)"
+      docker build --label "dockerfile.hash=$hash" --build-arg "ANDROID_API=$ANDROID_API" --build-arg "ANDROID_VERSION=$version" \
+        --build-arg "ANDROID_IMAGE_TYPE=$type" -t "$tag" "$dir" > /dev/null \
         || { docker network rm "$lock" > /dev/null 2>&1; echo "::error::build of $tag failed"; return 1; }
       built=built
     fi
     docker network rm "$lock" > /dev/null 2>&1 || true
   fi
   IMAGE=$tag
-  echo "image $tag: $built (Android API $ANDROID_API)"
+  echo "image $tag: $built (Android API $ANDROID_API, system image $type)"
 }
