@@ -86,9 +86,9 @@ runs:
       id: languages
       uses: pmeig/github-actions/actions/shell@main
       env:
-        ERRORS: ${{ steps.files.outputs.errors }}
-        FILLED: ${{ steps.files.outputs.filled }}
-        TOTAL: ${{ steps.files.outputs.total }}
+        ERRORS: ${{ fromJSON(steps.files.outputs.json || '{}').errors }}
+        FILLED: ${{ fromJSON(steps.files.outputs.json || '{}').filled }}
+        TOTAL: ${{ fromJSON(steps.files.outputs.json || '{}').total }}
         LOCALES: ${{ inputs.locales }}
       with:
         run: |
@@ -102,9 +102,9 @@ runs:
     - name: notes required when the app changes
       uses: pmeig/github-actions/actions/shell@main
       env:
-        ERRORS: ${{ steps.languages.outputs.errors }}
-        FILLED: ${{ steps.files.outputs.filled }}
-        TOTAL: ${{ steps.files.outputs.total }}
+        ERRORS: ${{ fromJSON(steps.languages.outputs.json || '{}').errors }}
+        FILLED: ${{ fromJSON(steps.files.outputs.json || '{}').filled }}
+        TOTAL: ${{ fromJSON(steps.files.outputs.json || '{}').total }}
         APP_FILES: ${{ steps.diff.outputs.files }}
         DIRECTORY: ${{ inputs.directory }}
         LOCALES: ${{ inputs.locales }}
