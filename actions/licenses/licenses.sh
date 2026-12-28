@@ -8,7 +8,7 @@ licence_texts() {
     while IFS= read -r file
     do
       basename "$file" | grep -qiE '^(licen[cs]e|copying|copyright|notice|unlicense|patents)' || continue
-      basename "$file" | grep -qiE '\.(rs|py|go|js|spdx)$' && continue
+      basename "$file" | grep -qiE '\.(rs|py|go|js|spdx|class)$' && continue
       jq -Rs 'sub("^\uFEFF"; "") | gsub("\r\n?"; "\n") | gsub("[ \t]+(?=\n)"; "") | sub("^\n+"; "") | sub("\\s+$"; "")' "$file"
     done | jq -s '.'
 }
