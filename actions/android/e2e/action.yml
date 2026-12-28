@@ -31,6 +31,18 @@ inputs:
     required: false
     default: 'auto'
     description: MB of host memory counted per emulator (see android/emulator)
+  cpus-per-emulator:
+    required: false
+    default: '2'
+    description: >
+      CPUs counted per emulator to decide how many are started (see android/emulator); it does not limit the cores of
+      the guest (`-cores` in `emulator-args`)
+  emulator-args:
+    required: false
+    default: '-memory 2048 -no-audio -no-boot-anim'
+    description: >
+      arguments added to the `emulator` command: they REPLACE the default, keep what you need of it (guest RAM
+      `-memory`, cores `-cores`, refresh rate `-vsync-rate`... see android/emulator)
   android-api:
     required: false
     default: '34'
@@ -125,6 +137,8 @@ runs:
         image-type: ${{ inputs.image-type }}
         screen: ${{ inputs.screen }}
         memory-per-emulator: ${{ inputs.memory-per-emulator }}
+        cpus-per-emulator: ${{ inputs.cpus-per-emulator }}
+        emulator-args: ${{ inputs.emulator-args }}
         apk: ${{ inputs.apk-path }}
     - name: prepare the devices
       if: inputs.prepare-script != ''

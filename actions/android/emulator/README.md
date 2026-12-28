@@ -84,6 +84,14 @@ Not run yet on a Docker host with another kind than `google_apis`: the first run
     image-type: 'default'
 ```
 
+## Through `actions/android/e2e`
+
+`actions/android/e2e` forwards `android-api`, `image-type`, `screen`, `emulator-args`, `memory-per-emulator` and
+`cpus-per-emulator` to this action. `emulator-args` replaces its default: keep what you need of
+`-memory 2048 -no-audio -no-boot-anim` (e.g. `-memory 2048 -no-audio -no-boot-anim -vsync-rate 30` for a 30 Hz
+display). `memory-per-emulator` and `cpus-per-emulator` only decide how many emulators are started; the RAM and the
+cores of the guest are `-memory` and `-cores` in `emulator-args`.
+
 ## Screen: `screen`
 
 `screen: '<width>x<height>@<dpi>'` runs `wm size` and `wm density` on each emulator once it is up. The emulator keeps
