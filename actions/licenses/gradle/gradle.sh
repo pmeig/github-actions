@@ -69,9 +69,17 @@ licence_gradle_crates() {
        | {name: $h.captures[0].string, version: $h.captures[1].string, licence: $h.captures[2].string, text: $text}]' "$1"
 }
 
+# <notices file>: JSON array [{licence, library}] when the header says `... linked into <library>.so, besides the Rust standard library (<licence>).`, else []
+licence_gradle_std() {
+  jq -R -s -c '
+    sub("^\uFEFF"; "") | gsub("\r\n?"; "\n")
+    | [match("(?m)^.*besides the Rust standard library \\(([^)\n]+)\\).*$").string
+       | {licence: capture("besides the Rust standard library \\((?<l>[^)]+)\\)").l, library: (capture("linked into (?<lib>\\S+\\.so)") .lib? // null)}]' "$1"
+}
+
 # <archive> <module> <folder>: reads what an artifact says about its licences, adds to <folder>/sections.ndjson ({name, text}: the
 # Google Play third_party_licenses it embeds) and <folder>/crates.ndjson ({name, version, licence, text, source}: embedded Rust crates, the
-# module is the source), and prints the JSON array of its own licence texts (none when it carries the Google Play sections, they repeat them)
+# module is the source) and <folder>/std.ndjson ({licence, library, source}: the Rust standard library, named by the header of the notices), and prints the JSON array of its own licence texts (none when it carries the Google Play sections, they repeat them)
 licence_gradle_read() {
   local archive=$1 module=$2 folder=$3 unpacked index text name start length
   unpacked=$(mktemp -d "$folder/unpacked.XXXXXX")
@@ -89,6 +97,7 @@ licence_gradle_read() {
   while IFS= read -r index
   do
     licence_gradle_crates "$index" | jq -c --arg source "$module" '.[] | . + {source: $source}' >> "$folder/crates.ndjson"
+    licence_gradle_std "$index" | jq -c --arg source "$module" '.[] | . + {source: $source}' >> "$folder/std.ndjson"
   done < <(find "$unpacked" -name 'THIRD-PARTY-NOTICES.txt' | LC_ALL=C sort)
   if [ -n "$(find "$unpacked" -name third_party_licenses.json -print -quit)" ]
   then
@@ -99,8 +108,8 @@ licence_gradle_read() {
   rm -rf "$unpacked"
 }
 
-# jq program that assembles the components. Input: the components read (name, version, licence, labels, texts). Arguments: $sections and
-# $crates (slurped), $policy (slurped), $files (slurped: the content of the `file:` references of `licenceTexts`, by reference), $ecosystem.
+# jq program that assembles the components. Input: the components read (name, version, licence, labels, texts). Arguments: $sections,
+# $crates and $std (slurped), $policy (slurped), $files (slurped: the content of the `file:` references of `licenceTexts`, by reference), $ecosystem.
 # Output: the JSON array of the components, the Google Play sections and the embedded Rust crates included
 GRADLE_JQ='
   def clean: sub("^\uFEFF"; "") | gsub("\r\n?"; "\n") | gsub("[ \t]+(?=\n)"; "") | sub("^\n+"; "") | sub("\\s+$"; "");
@@ -128,7 +137,13 @@ GRADLE_JQ='
         | ($c.source | split(":")[1]) as $from
         | {name: $c.name, version: $c.version, licence: $c.licence, ecosystem: "Rust (\($from))",
            texts: (if $c.text != "" then [$c.text] else fallback([$c.licence | match("[A-Za-z0-9.+-]+"; "g").string] - ["OR", "AND", "WITH"]) end)}) ) as $rust
-  | ($modules + $embedded + $rust) | sort_by([(.name | ascii_downcase), (.version // "")])
+  | ( $std[0] | unique_by(.licence) | map(
+        . as $s
+        | {name: "Rust Standard Library", licence: $s.licence, ecosystem: "Rust standard library", source: $s.source}
+          + (if $s.library then {note: "Linked into \($s.library)."} else {} end)
+          + {texts: (if $given["Rust Standard Library"] then [$given["Rust Standard Library"][] | resolve(.)] | add
+                     else fallback([$s.licence | match("[A-Za-z0-9.+-]+"; "g").string] - ["OR", "AND", "WITH"]) end)}) ) as $standard
+  | ($modules + $embedded + $rust + $standard) | sort_by([(.name | ascii_downcase), (.version // "")])
 '
 
 # <modules file> <policy file> <output> <ecosystem> <repositories> <cache folder>: writes the JSON array of the components of the modules listed in
@@ -139,6 +154,7 @@ licence_gradle_generate() {
   : > "$work/components.ndjson"
   : > "$work/sections.ndjson"
   : > "$work/crates.ndjson"
+  : > "$work/std.ndjson"
   while IFS= read -r module
   do
     module=${module%$'\r'}
@@ -172,7 +188,7 @@ licence_gradle_generate() {
     [ -f "$folder/$reference" ] || gh_fail "text not found: $reference (next to $policy)"
     jq --arg name "$reference" --rawfile text "$folder/$reference" '. + {($name): $text}' "$work/files.json" > "$work/files.next" && mv "$work/files.next" "$work/files.json"
   done
-  jq -s -c --slurpfile sections <(jq -s '.' "$work/sections.ndjson") --slurpfile crates <(jq -s '.' "$work/crates.ndjson") \
+  jq -s -c --slurpfile sections <(jq -s '.' "$work/sections.ndjson") --slurpfile crates <(jq -s '.' "$work/crates.ndjson") --slurpfile std <(jq -s '.' "$work/std.ndjson") \
     --slurpfile policy "$policy" --slurpfile files "$work/files.json" --arg ecosystem "$ecosystem" "$GRADLE_JQ" "$work/components.ndjson" > "$output.tmp" ||
     gh_fail "components not assembled"
   mv "$output.tmp" "$output"

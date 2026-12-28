@@ -2,7 +2,7 @@ name: licenses gradle generate
 description: >
   list the Maven modules shipped by a gradle build (transitive modules of a configuration, e.g. releaseRuntimeClasspath; BOMs and multiplatform roots left out)
   with their licence (read from the POM) and licence texts (read from the jar or aar), as a JSON array [{name, version, licence, ecosystem, texts}] where name is group:name.
-  What the artifacts embed is listed too: the Google Play sections (third_party_licenses) and the Rust crates (THIRD-PARTY-NOTICES.txt). The artifacts are downloaded
+  What the artifacts embed is listed too: the Google Play sections (third_party_licenses) and the Rust crates (THIRD-PARTY-NOTICES.txt); when its first lines say `besides the Rust standard library (<licence>)`, a component `Rust Standard Library` (ecosystem `Rust standard library`, texts of the policy `licenceTexts` entry `Rust Standard Library`, else of the licences). The artifacts are downloaded
   from the Maven repositories (curl, unzip and jq needed); the list of modules is also written, one group:name:version per line
 inputs:
   workspace:

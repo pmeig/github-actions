@@ -41,7 +41,7 @@ mkdir -p "$work/b/inner"
 printf 'dagger text' > "$work/b/third_party_licenses.txt"
 printf '{"Dagger": {"start": 0, "length": 6}, "Other": {"start": 7, "length": 4}}' > "$work/b/third_party_licenses.json"
 printf 'repeated\n' > "$work/b/LICENSE"
-printf 'intro\n\n%s\ncrate 1.0 (MIT)\n%s\n\ncrate text\n\n%s\nbare 2.0 (MIT OR Apache-2.0)\n%s\n' "$bar" "$bar" "$bar" "$bar" > "$work/b/inner/THIRD-PARTY-NOTICES.txt"
+printf 'Third-party software linked into libb.so, besides the Rust standard library (MIT OR Apache-2.0).\n\n%s\ncrate 1.0 (MIT)\n%s\n\ncrate text\n\n%s\nbare 2.0 (MIT OR Apache-2.0)\n%s\n' "$bar" "$bar" "$bar" "$bar" > "$work/b/inner/THIRD-PARTY-NOTICES.txt"
 (cd "$work/b/inner" && zip -q ../classes.jar THIRD-PARTY-NOTICES.txt) && rm -r "$work/b/inner"
 artifact b aar "$work/b"; pom b 'The Apache Software License, Version 2.0'
 
@@ -53,10 +53,11 @@ artifact nopom jar "$work/empty"; pom nopom ''
 pom pomonly MIT
 
 printf 'apache text\n' > "$work/apache.txt"
+printf 'mit text\n' > "$work/mit.txt"
 cat > "$work/policy.json" <<'JSON'
 {"aliases": {"The Apache Software License, Version 2.0": "Apache-2.0"},
  "declared": {"g:nopom": "BSD-3-Clause"},
- "licenceTexts": {"Apache-2.0": ["file:apache.txt"], "Dagger": ["play:Dagger"]}}
+ "licenceTexts": {"Apache-2.0": ["file:apache.txt"], "Rust Standard Library": ["file:apache.txt", "file:mit.txt"], "Dagger": ["play:Dagger"]}}
 JSON
 
 (cd "$repo" && python3 -u -m http.server 0 --bind 127.0.0.1 > "$work/server.log" 2>&1) &
@@ -78,14 +79,18 @@ check "Rust crates of a notices file" '[{"name":"x","version":"1","licence":"MIT
 # ---- licence_gradle_generate
 printf 'g:a:1\ng:b:1\ng:b-bom:1\ng:c:1\ng:c-jvm:1\ng:nopom:1\ng:pomonly:1\n' > "$work/modules.txt"
 licence_gradle_generate "$work/modules.txt" "$work/policy.json" "$work/out.json" Android "$url" "$work/cache"
-check "components, sorted, without BOM, multiplatform root and module without artifact" 'bare crate Dagger g:a g:b g:c-jvm g:nopom Other' \
+check "components, sorted, without BOM, multiplatform root and module without artifact" 'bare crate Dagger g:a g:b g:c-jvm g:nopom Other Rust Standard Library' \
   "$(jq -r '[.[].name] | join(" ")' "$work/out.json")"
 check "module with its own text" '{"name":"g:a","version":"1","licence":"MIT","ecosystem":"Android","texts":["mit a"]}' "$(jq -c '.[] | select(.name == "g:a")' "$work/out.json")"
 check "alias and text by licence" '{"name":"g:b","version":"1","licence":"Apache-2.0","ecosystem":"Android","texts":["apache text"]}' "$(jq -c '.[] | select(.name == "g:b")' "$work/out.json")"
 check "Google Play sections" '[{"name":"Dagger","licence":"See the text","ecosystem":"Embedded in Google Play libraries","texts":["dagger"]},{"name":"Other","licence":"See the text","ecosystem":"Embedded in Google Play libraries","texts":["text"]}]' \
   "$(jq -c '[.[] | select(.ecosystem | startswith("Embedded"))]' "$work/out.json")"
 check "embedded Rust crates, the text of the licence when a crate has none" '[["bare","Rust (b)","MIT OR Apache-2.0",["apache text"]],["crate","Rust (b)","MIT",["crate text"]]]' \
-  "$(jq -c '[.[] | select(.ecosystem | startswith("Rust")) | [.name, .ecosystem, .licence, .texts]]' "$work/out.json")"
+  "$(jq -c '[.[] | select(.ecosystem | startswith("Rust (")) | [.name, .ecosystem, .licence, .texts]]' "$work/out.json")"
+check "Rust standard library named by the header of the notices" '{"name":"Rust Standard Library","licence":"MIT OR Apache-2.0","ecosystem":"Rust standard library","source":"g:b:1","note":"Linked into libb.so.","texts":["apache text","mit text"]}' \
+  "$(jq -c '.[] | select(.name == "Rust Standard Library")' "$work/out.json")"
+check "header of the notices" '[{"licence":"MIT OR Apache-2.0","library":"libb.so"}]' "$(printf 'Third-party software linked into libb.so, besides the Rust standard library (MIT OR Apache-2.0).\r\nrest\n' > "$work/h.txt"; licence_gradle_std "$work/h.txt")"
+check "no header" '[]' "$(licence_gradle_std "$work/notices.txt")"
 check "licence declared by the policy" '"BSD-3-Clause"' "$(jq -c '.[] | select(.name == "g:nopom") | .licence' "$work/out.json")"
 check "shape accepted by licenses/merge" 'true' "$(jq -c 'all(.[]; has("name") and has("licence") and has("ecosystem") and (.texts | type == "array"))' "$work/out.json")"
 
