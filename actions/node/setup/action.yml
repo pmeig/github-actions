@@ -154,19 +154,19 @@ runs:
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache/restore@v5
       with:
-        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}
-        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json || '{}').key }}
+        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json || '{}').prefix }}
         path: ${{ inputs.workspace }}/node_modules
     - name: apply cache
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && !startsWith(github.event_name, 'pull_request') }}
       uses: actions/cache@v5
       with:
-        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}
-        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json || '{}').key }}
+        restore-keys: ${{ fromJSON(steps.modules-key.outputs.json || '{}').prefix }}
         path: ${{ inputs.workspace }}/node_modules
     - name: delete the older caches of this ref
       if: ${{ inputs.cache-node-modules == 'true' && steps.manager.outputs.lockfile != '' && !startsWith(github.event_name, 'pull_request') }}
       uses: pmeig/github-actions/actions/cache/prune@main
       with:
-        prefix: ${{ fromJSON(steps.modules-key.outputs.json).prefix }}
-        key: ${{ fromJSON(steps.modules-key.outputs.json).key }}
+        prefix: ${{ fromJSON(steps.modules-key.outputs.json || '{}').prefix }}
+        key: ${{ fromJSON(steps.modules-key.outputs.json || '{}').key }}

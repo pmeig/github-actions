@@ -147,8 +147,8 @@ runs:
       if: ${{ inputs.fragment == 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
-        SOURCES: ${{ fromJSON(steps.folders.outputs.json).sources }}
-        TESTS: ${{ fromJSON(steps.folders.outputs.json).tests }}
+        SOURCES: ${{ fromJSON(steps.folders.outputs.json || '{}').sources }}
+        TESTS: ${{ fromJSON(steps.folders.outputs.json || '{}').tests }}
         TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
         TSCONFIG: ${{ inputs.tsconfig }}
       with:
@@ -209,7 +209,7 @@ runs:
         kind: node
         name: ${{ inputs.name }}
         output: ${{ inputs.output }}
-        exclusions: ${{ fromJSON(steps.folders.outputs.json).exclusions }}
+        exclusions: ${{ fromJSON(steps.folders.outputs.json || '{}').exclusions }}
         coverage-exclusions: ${{ inputs.coverage-exclusions }}
         entries: "${{ steps.folders-entries.outputs.single }}${{ steps.coverage-entries.outputs.single }}"
     - name: sonar project key
@@ -244,7 +244,7 @@ runs:
 
     - name: sonar tests folder
       id: tests-folder
-      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json || '{}').exists != 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         TESTS: ${{ inputs.sources-test }}
@@ -267,7 +267,7 @@ runs:
 
     - name: sonar lcov report
       id: lcov
-      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json || '{}').exists != 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
         LCOV: ${{ inputs.lcov }}
@@ -284,16 +284,16 @@ runs:
 
     - name: write sonar-project.properties
       id: properties
-      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json).exists != 'true' }}
+      if: ${{ inputs.fragment != 'true' && fromJSON(steps.key.outputs.json || '{}').exists != 'true' }}
       uses: pmeig/github-actions/actions/shell@main
       env:
-        KEY: ${{ fromJSON(steps.key.outputs.json).key }}
+        KEY: ${{ fromJSON(steps.key.outputs.json || '{}').key }}
         SOURCES: ${{ inputs.sources }}
-        TESTS: ${{ fromJSON(steps.tests-folder.outputs.json).tests }}
+        TESTS: ${{ fromJSON(steps.tests-folder.outputs.json || '{}').tests }}
         TEST_INCLUSIONS: ${{ inputs.test-inclusions }}
         EXCLUSIONS: ${{ inputs.exclusion }}
         COVERAGE_EXCLUSIONS: ${{ inputs.coverage-exclusions }}
-        LCOV: ${{ fromJSON(steps.lcov.outputs.json).lcov }}
+        LCOV: ${{ fromJSON(steps.lcov.outputs.json || '{}').lcov }}
         TSCONFIG: ${{ inputs.tsconfig }}
       with:
         workspace: ${{ inputs.workspace }}

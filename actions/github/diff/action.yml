@@ -69,7 +69,7 @@ runs:
       with:
         sources: ${{ github.action_path }}/diff.sh
         run: |
-          compare=$(compare_api '${{ fromJSON(steps.refs.outputs.json).to }}' '${{ fromJSON(steps.refs.outputs.json).from }}')
+          compare=$(compare_api '${{ fromJSON(steps.refs.outputs.json || '{}').to }}' '${{ fromJSON(steps.refs.outputs.json || '{}').from }}')
           gh_output names "$(gh_list "$(echo "$compare" | jq -r '.files[]?.filename')")"
           gh_output count "$(echo "$compare" | jq '.files | length')"
           gh_output base "$(echo "$compare" | jq -r '.merge_base_commit.sha // empty')"
@@ -78,16 +78,16 @@ runs:
     # merge base given by the API (same meaning as compare/$to...$from)
     - name: complete with git
       id: git
-      if: ${{ github.event.pull_request.merged == false && fromJSON(steps.api.outputs.json).count >= 300 }}
+      if: ${{ github.event.pull_request.merged == false && fromJSON(steps.api.outputs.json || '{}').count >= 300 }}
       uses: pmeig/github-actions/actions/shell@main
       env:
-        BASE: ${{ fromJSON(steps.api.outputs.json).base }}
-        NAMES: ${{ fromJSON(steps.api.outputs.json).names }}
+        BASE: ${{ fromJSON(steps.api.outputs.json || '{}').base }}
+        NAMES: ${{ fromJSON(steps.api.outputs.json || '{}').names }}
       with:
         sources: ${{ github.action_path }}/diff.sh
         run: |
           names="$NAMES"
-          if [ -n "$BASE" ] && result=$(git_names '${{ fromJSON(steps.refs.outputs.json).from }}' "$BASE")
+          if [ -n "$BASE" ] && result=$(git_names '${{ fromJSON(steps.refs.outputs.json || '{}').from }}' "$BASE")
           then
             names=$(gh_list "$result")
           else
@@ -99,7 +99,7 @@ runs:
       if: ${{ github.event.pull_request.merged == false }}
       uses: pmeig/github-actions/actions/shell@main
       env:
-        NAMES: ${{ steps.git.outputs.single || fromJSON(steps.api.outputs.json).names }}
+        NAMES: ${{ steps.git.outputs.single || fromJSON(steps.api.outputs.json || '{}').names }}
       with:
         sources: ${{ github.action_path }}/diff.sh
         run: gh_output path "$(reverse_names "$NAMES")"

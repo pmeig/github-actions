@@ -44,12 +44,12 @@ runs:
         api-url: ${{ inputs.api-url }}
     - name: get pending status
       id: pending
-      if: ${{ fromJSON(steps.app.outputs.body).pendingApplicationSubmission.id != null }}
+      if: ${{ fromJSON(steps.app.outputs.body || '{}').pendingApplicationSubmission.id != null }}
       uses: pmeig/github-actions/actions/microsoft/store/api@main
       with:
         token: ${{ inputs.token }}
         store-id: ${{ inputs.store-id }}
-        path: /submissions/${{ fromJSON(steps.app.outputs.body).pendingApplicationSubmission.id }}/status
+        path: /submissions/${{ fromJSON(steps.app.outputs.body || '{}').pendingApplicationSubmission.id }}/status
         fail: 'false'
         api-url: ${{ inputs.api-url }}
     - name: decide on pending submission

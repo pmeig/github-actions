@@ -44,13 +44,13 @@ inputs:
 outputs:
   result:
     description: 'submitted | draft | pending | no-published | not-newer'
-    value: ${{ fromJSON(steps.result.outputs.json).result }}
+    value: ${{ fromJSON(steps.result.outputs.json || '{}').result }}
   submitted:
     description: "'true' when the submission was committed"
-    value: ${{ fromJSON(steps.result.outputs.json).submitted }}
+    value: ${{ fromJSON(steps.result.outputs.json || '{}').submitted }}
   previous:
     description: 'status of the refused/failed submission that was replaced (empty otherwise)'
-    value: ${{ fromJSON(steps.result.outputs.json).previous }}
+    value: ${{ fromJSON(steps.result.outputs.json || '{}').previous }}
 
 runs:
   using: composite
@@ -103,16 +103,16 @@ runs:
       id: token
       uses: pmeig/github-actions/actions/microsoft/store/token@main
       with:
-        tenant-id: ${{ fromJSON(steps.credentials.outputs.json).tenant }}
-        client-id: ${{ fromJSON(steps.credentials.outputs.json).client }}
-        client-secret: ${{ fromJSON(steps.credentials.outputs.json).secret }}
+        tenant-id: ${{ fromJSON(steps.credentials.outputs.json || '{}').tenant }}
+        client-id: ${{ fromJSON(steps.credentials.outputs.json || '{}').client }}
+        client-secret: ${{ fromJSON(steps.credentials.outputs.json || '{}').secret }}
         login-url: ${{ inputs.login-url }}
     - name: get submission
       id: get
       uses: pmeig/github-actions/actions/microsoft/store/submission/get@main
       with:
         token: ${{ steps.token.outputs.token }}
-        store-id: ${{ fromJSON(steps.credentials.outputs.json).store }}
+        store-id: ${{ fromJSON(steps.credentials.outputs.json || '{}').store }}
         package: ${{ inputs.package }}
         auto: ${{ inputs.auto }}
         api-url: ${{ inputs.api-url }}
@@ -122,7 +122,7 @@ runs:
       uses: pmeig/github-actions/actions/microsoft/store/submission/put@main
       with:
         token: ${{ steps.token.outputs.token }}
-        store-id: ${{ fromJSON(steps.credentials.outputs.json).store }}
+        store-id: ${{ fromJSON(steps.credentials.outputs.json || '{}').store }}
         package: ${{ inputs.package }}
         commit: ${{ inputs.commit }}
         api-url: ${{ inputs.api-url }}

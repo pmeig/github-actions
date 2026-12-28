@@ -59,10 +59,10 @@ inputs:
 
 outputs:
   flows:
-    value: ${{ fromJSON(steps.select.outputs.json).flows }}
+    value: ${{ fromJSON(steps.select.outputs.json || '{}').flows }}
     description: flow files selected, separated by space, a space inside a name encoded as `~` (restore it with `gh_restore_space '~'`; empty = nothing to run)
   count:
-    value: ${{ fromJSON(steps.select.outputs.json).count }}
+    value: ${{ fromJSON(steps.select.outputs.json || '{}').count }}
     description: number of flows selected
 
 runs:
@@ -137,8 +137,8 @@ runs:
       env:
         MANIFEST: ${{ inputs.manifest }}
         FILES: ${{ inputs.files }}
-        WORK: ${{ fromJSON(steps.compare.outputs.json).work }}
-        COMPARE: ${{ fromJSON(steps.compare.outputs.json).compare }}
+        WORK: ${{ fromJSON(steps.compare.outputs.json || '{}').work }}
+        COMPARE: ${{ fromJSON(steps.compare.outputs.json || '{}').compare }}
       with:
         run: |
           work=$WORK
@@ -185,10 +185,10 @@ runs:
       uses: pmeig/github-actions/actions/shell@main
       env:
         MANIFEST: ${{ inputs.manifest }}
-        FILES: ${{ fromJSON(steps.files.outputs.json).files }}
+        FILES: ${{ fromJSON(steps.files.outputs.json || '{}').files }}
         ALL: ${{ inputs.all }}
-        WORK: ${{ fromJSON(steps.compare.outputs.json).work }}
-        COMPARE: ${{ fromJSON(steps.compare.outputs.json).compare }}
+        WORK: ${{ fromJSON(steps.compare.outputs.json || '{}').work }}
+        COMPARE: ${{ fromJSON(steps.compare.outputs.json || '{}').compare }}
       with:
         sources: ${{ steps.tools.outputs.path }}
         run: |
