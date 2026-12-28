@@ -29,11 +29,46 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: empty download folder
+      shell: bash
+      env:
+        DOWNLOAD: ${{ runner.temp }}/sonar-download
+      run: rm -rf "$DOWNLOAD"
     - name: fragments of this run
       uses: actions/download-artifact@v8
       with:
         pattern: ${{ inputs.prefix }}*
-        path: ${{ inputs.fragments }}
+        path: ${{ runner.temp }}/sonar-download
+    # download-artifact makes one folder per artifact, except when a single artifact matches: its content then lands
+    # at the root, so it is put in the folder named after the artifact
+    - name: one folder per artifact
+      shell: bash
+      env:
+        DOWNLOAD: ${{ runner.temp }}/sonar-download
+        PREFIX: ${{ inputs.prefix }}
+        FRAGMENTS: ${{ inputs.fragments }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        shopt -s nullglob dotglob
+        entries=("$DOWNLOAD"/*)
+        [ "${#entries[@]}" -gt 0 ] || exit 0
+        folders=("$DOWNLOAD/$PREFIX"*/)
+        target=$FRAGMENTS
+        if [ -f "$DOWNLOAD/fragment.properties" ] || [ "${#folders[@]}" -eq 0 ]
+        then
+          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[].name' | tr -d '\r' | sort -u)
+          matched=()
+          while IFS= read -r name
+          do
+            if [[ -n "$name" && "$name" == "$PREFIX"* ]]; then matched+=("$name"); fi
+          done <<< "$names"
+          [ "${#matched[@]}" -eq 1 ] || { echo "::error title=sonar::one artifact $PREFIX* downloaded, ${#matched[@]} listed in this run"; exit 1; }
+          target=$FRAGMENTS/${matched[0]}
+        fi
+        mkdir -p "$target"
+        cp -R "$DOWNLOAD"/. "$target"/
+        rm -rf "$DOWNLOAD"
     - name: modules without fragment in this run
       id: missing
       shell: bash
