@@ -1,0 +1,28 @@
+name: dependency mirror
+description: >
+  route the downloads of the job through the cache mirror of the self-hosted runners (dep-mirror) when its /healthz answers:
+  Maven Central (MAVEN_ARGS), rustup (RUSTUP_DIST_SERVER), cargo crates (.cargo/config.toml beside the checkout), Robolectric
+  (JAVA_TOOL_OPTIONS) and the Gradle distribution of the wrappers already checked out. Otherwise (GitHub-hosted runners,
+  mirror stopped) the official sources are kept, including for npm whose ~/.npmrc names the mirror. Called by java/setup,
+  android/setup, node/setup, rust/setup, playwright/test and rust/windows/build; checksums are still checked
+
+inputs:
+  url:
+    required: false
+    default: ''
+    description: 'base URL of the mirror, default the variable DEP_MIRROR_URL, else http://dep-mirror'
+
+outputs:
+  url:
+    value: ${{ steps.mirror.outputs.url }}
+    description: URL of the mirror when it answers, else empty
+
+runs:
+  using: composite
+  steps:
+    - id: mirror
+      name: dependency mirror
+      shell: bash
+      env:
+        MIRROR_URL: ${{ inputs.url }}
+      run: bash "$GITHUB_ACTION_PATH/mirror.sh"

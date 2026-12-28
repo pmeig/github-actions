@@ -42,6 +42,9 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: dependency mirror
+      id: mirror
+      uses: pmeig/github-actions/actions/mirror/setup@main
     - name: licence
       shell: bash
       env:
@@ -53,14 +56,21 @@ runs:
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
+        MIRROR: ${{ steps.mirror.outputs.url }}
       run: |
         set -euo pipefail
+        . "$GITHUB_ACTION_PATH/../../../mirror/setup/mirror.sh"
         name="rust-windows-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s%N)"
         # the label of the job: docker/cleanup removes the container even when this action was killed
         docker run -d --name "$name" --label "pmeig.run=${GITHUB_RUN_ID}-${GITHUB_JOB}-${RUNNER_NAME}" \
           -v rust-windows-registry:/usr/local/cargo/registry -v rust-windows-target:/target -v rust-windows-xwin:/xwin \
           -e HTTPS_PROXY -e HTTP_PROXY -e NO_PROXY "$IMAGE" sleep 7200 > /dev/null
         echo "name=$name" >> "$GITHUB_OUTPUT"
+        # cargo config at the root of the throwaway container (not in the cargo volume, which outlives it)
+        if [ -n "$MIRROR" ] && mirror_connect "$name" "$MIRROR"
+        then
+          cargo_config "$MIRROR" | docker exec -i "$name" sh -c 'mkdir -p /.cargo && cat > /.cargo/config.toml'
+        fi
     - name: copy the sources
       shell: bash
       env:

@@ -46,6 +46,7 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: pmeig/github-actions/actions/mirror/setup@main
     - uses: pmeig/github-actions/actions/node/manager@main
       id: manager
       with:
