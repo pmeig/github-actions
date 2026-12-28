@@ -4,6 +4,12 @@ description: >
   (cargo-xwin, Wine, clippy) and the .msix packer (makemsix). The images are cached by the Docker host.
   Use rust/windows/build then rust/windows/package after it. The job must run on a runner with Docker
 
+inputs:
+  workspace:
+    required: false
+    default: '.'
+    description: "folder of the cargo workspace, relative to the repository root; its rust-toolchain.toml gives the toolchain, components and tools of the image (stable when it has none)"
+
 outputs:
   tools-image:
     value: ${{ steps.images.outputs.tools }}
@@ -18,12 +24,23 @@ runs:
     - name: build the images
       id: images
       shell: bash
+      env:
+        WORKSPACE: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
-        # the tag follows the content of the Dockerfile
-        tag=$(sha256sum "$GITHUB_ACTION_PATH/Dockerfile" | cut -c1-12)
+        context=$(mktemp -d "$RUNNER_TEMP/rust-windows-context.XXXXXX")
+        trap 'rm -rf "$context"' EXIT
+        cp "$GITHUB_ACTION_PATH/Dockerfile" "$context/"
+        if [ -f "$WORKSPACE/rust-toolchain.toml" ]
+        then
+          cp "$WORKSPACE/rust-toolchain.toml" "$context/"
+        else
+          printf '[toolchain]\nchannel = "stable"\nprofile = "minimal"\ncomponents = ["clippy"]\n' > "$context/rust-toolchain.toml"
+        fi
+        # the tag follows the content of the Dockerfile and of the toolchain file
+        tag=$(cat "$context/Dockerfile" "$context/rust-toolchain.toml" | sha256sum | cut -c1-12)
         for target in tools msix
         do
-          docker build -q -t "rust-windows-$target:$tag" --target "$target" -f "$GITHUB_ACTION_PATH/Dockerfile" "$GITHUB_ACTION_PATH" > /dev/null
+          docker build -q -t "rust-windows-$target:$tag" --target "$target" "$context" > /dev/null
           echo "$target=rust-windows-$target:$tag" >> "$GITHUB_OUTPUT"
         done
