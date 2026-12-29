@@ -45,6 +45,8 @@ runs:
       env:
         FROM: ${{ inputs.origin }}
         TO: ${{ inputs.target }}
+        BEFORE: ${{ github.event.before }}
+        SHA: ${{ github.sha }}
       with:
         run: |
           from="$FROM"
@@ -56,6 +58,13 @@ runs:
           if [ -z "$to" ]
           then
             to='${{ steps.branch.outputs.target }}'
+          fi
+          # a branch compared with itself shows nothing (a push): compare what the event brought, from the commit
+          # before it (empty or all zeros when there is none, e.g. a new branch)
+          if [ "$from" = "$to" ] && [ -n "${BEFORE//0/}" ]
+          then
+            from="$SHA"
+            to="$BEFORE"
           fi
           gh_output from "$from"
           gh_output to "$to"
