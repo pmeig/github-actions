@@ -1,0 +1,96 @@
+name: chrome extension publish
+description: >
+  upload a package to an EXISTING Chrome Web Store item and submit it for review (Chrome Web Store API v2, service account);
+  the first version and the listing are made by hand in the Developer Dashboard
+
+inputs:
+  package:
+    required: true
+    description: path of the zip (output of extension/build), its version higher than the published one
+  publisher-id:
+    required: true
+    description: publisher id (Developer Dashboard, Account)
+  extension-id:
+    required: true
+    description: item id of the extension
+  service-account:
+    required: true
+    description: JSON key of the service account added to the publisher account
+  poll-seconds:
+    required: false
+    default: '10'
+    description: 'seconds between two upload status polls (60 polls max)'
+
+outputs:
+  state:
+    description: 'state of the submission (e.g. PENDING_REVIEW)'
+    value: ${{ fromJSON(steps.publish.outputs.json || '{}').state }}
+
+runs:
+  using: composite
+  steps:
+    - name: publish
+      id: publish
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PACKAGE: ${{ inputs.package }}
+        PUBLISHER_ID: ${{ inputs.publisher-id }}
+        EXTENSION_ID: ${{ inputs.extension-id }}
+        SERVICE_ACCOUNT: ${{ inputs.service-account }}
+        POLL: ${{ inputs.poll-seconds }}
+      with:
+        run: |
+          for name in PACKAGE PUBLISHER_ID EXTENSION_ID SERVICE_ACCOUNT
+          do
+            [ -n "${!name}" ] || gh_fail "empty: $name"
+          done
+          [ -f "$PACKAGE" ] || gh_fail "package not found: $PACKAGE"
+          # --- token: JWT signed with the key of the service account, exchanged for an access token
+          base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          email=$(jq -r '.client_email // empty' <<< "$SERVICE_ACCOUNT" 2> /dev/null | tr -d '\r') || gh_fail "service-account is not a JSON key"
+          [ -n "$email" ] || gh_fail "service-account without client_email"
+          key="$RUNNER_TEMP/chrome-key.tmp"
+          answer="$RUNNER_TEMP/chrome-answer.tmp"
+          trap 'rm -f "$key" "$answer"' EXIT
+          (umask 077 && jq -r '.private_key // empty' <<< "$SERVICE_ACCOUNT" > "$key")
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | base64url)
+          claims=$(jq -nc --arg iss "$email" --argjson now "$now" '{iss: $iss, scope: "https://www.googleapis.com/auth/chromewebstore",
+            aud: "https://oauth2.googleapis.com/token", iat: $now, exp: ($now + 3600)}' | base64url)
+          signature=$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -sign "$key" | base64url) || gh_fail "the private_key of service-account cannot sign"
+          rm -f "$key"
+          gh_mask "$header.$claims.$signature"
+          status=$(curl -sS -o "$answer" -w '%{http_code}' -X POST https://oauth2.googleapis.com/token \
+            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+            --data-urlencode "assertion=$header.$claims.$signature")
+          [ "$status" = 200 ] || gh_fail "token request refused (HTTP $status): check the key of the service account"
+          token=$(jq -r '.access_token // empty' "$answer" | tr -d '\r')
+          [ -n "$token" ] || gh_fail "token response without access_token"
+          gh_mask "$token"
+          # <curl arguments>: authenticated call, the body left in $answer; fails on a non 2xx answer
+          call() {
+            local code
+            code=$(curl -sS -o "$answer" -w '%{http_code}' -H "Authorization: Bearer $token" "$@")
+            [ "${code:0:1}" = 2 ] || gh_fail "Chrome Web Store: HTTP $code: $(jq -r '.error.message // empty' "$answer" 2> /dev/null)"
+          }
+          item="publishers/$PUBLISHER_ID/items/$EXTENSION_ID"
+          call -X POST -H 'Content-Type: application/zip' --data-binary @"$PACKAGE" "https://chromewebstore.googleapis.com/upload/v2/$item:upload"
+          state=$(jq -r '.uploadState // empty' "$answer" | tr -d '\r')
+          i=0
+          # the guide writes IN_PROGRESS, the reference UPLOAD_IN_PROGRESS
+          while [[ "$state" == *IN_PROGRESS ]] && [ "$i" -lt 60 ]
+          do
+            sleep "$POLL"
+            call "https://chromewebstore.googleapis.com/v2/$item:fetchStatus"
+            state=$(jq -r '.lastAsyncUploadState // empty' "$answer" | tr -d '\r')
+            i=$((i + 1))
+          done
+          [ "$state" = SUCCEEDED ] || gh_fail "upload not accepted (state '$state'): see the Developer Dashboard"
+          echo "package uploaded"
+          call -X POST -H 'Content-Length: 0' "https://chromewebstore.googleapis.com/v2/$item:publish"
+          state=$(jq -r '.state // empty' "$answer" | tr -d '\r')
+          case "$state" in
+            REJECTED|CANCELLED) gh_fail "submission $state: see the Developer Dashboard" ;;
+          esac
+          gh_success "submitted to the Chrome Web Store (state $state)"
+          gh_output state "$state"

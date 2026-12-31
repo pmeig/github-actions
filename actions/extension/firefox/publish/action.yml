@@ -1,0 +1,83 @@
+name: firefox extension publish
+description: >
+  submit a package to addons.mozilla.org (listed channel) with web-ext, the official tool of Mozilla, without waiting for the
+  review; the manifest holds browser_specific_settings.gecko.id
+
+inputs:
+  package:
+    required: true
+    description: path of the zip (output of extension/build, target firefox)
+  sources:
+    required: false
+    default: ''
+    description: path of the source archive (output of extension/build), required by AMO when the code is bundled or minified
+  api-key:
+    required: true
+    description: AMO JWT issuer
+  api-secret:
+    required: true
+    description: AMO JWT secret
+  amo-metadata:
+    required: false
+    default: ''
+    description: JSON file of the listing (categories, summary, license), required by AMO for the first version only
+
+runs:
+  using: composite
+  steps:
+    - name: is node installed
+      id: node
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        # web-ext 10 needs Node 20 or later
+        run: |
+          found=false
+          if command -v npx > /dev/null && node -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)'
+          then
+            found=true
+          fi
+          gh_output found "$found"
+    - name: setup node
+      if: ${{ fromJSON(steps.node.outputs.json || '{}').found != 'true' }}
+      uses: pmeig/github-actions/actions/node/setup@main
+      with:
+        version: '24'
+    # the unzip of the self-hosted runners rejects -q
+    - uses: pmeig/github-actions/actions/runner/unzip@main
+    - name: submit
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PACKAGE: ${{ inputs.package }}
+        SOURCES: ${{ inputs.sources }}
+        METADATA: ${{ inputs.amo-metadata }}
+        # read by web-ext: the credentials never appear on a command line
+        WEB_EXT_API_KEY: ${{ inputs.api-key }}
+        WEB_EXT_API_SECRET: ${{ inputs.api-secret }}
+      with:
+        run: |
+          for name in PACKAGE WEB_EXT_API_KEY WEB_EXT_API_SECRET
+          do
+            [ -n "${!name}" ] || gh_fail "empty: $name"
+          done
+          gh_mask "$WEB_EXT_API_KEY"
+          gh_mask "$WEB_EXT_API_SECRET"
+          temp="${RUNNER_TEMP//\\//}"
+          source_dir="$temp/extension-firefox.tmp"
+          rm -rf "$source_dir"
+          mkdir -p "$source_dir"
+          [ -f "$PACKAGE" ] || gh_fail "package not found: $PACKAGE"
+          unzip -q "$PACKAGE" -d "$source_dir"
+          args=(--channel listed --no-input --no-config-discovery --approval-timeout 0 --source-dir "$source_dir" --artifacts-dir "$temp/web-ext-artifacts")
+          if [ -n "$SOURCES" ]
+          then
+            [ -f "$SOURCES" ] || gh_fail "sources not found: $SOURCES"
+            args+=(--upload-source-code "$SOURCES")
+          fi
+          if [ -n "$METADATA" ]
+          then
+            [ -f "$METADATA" ] || gh_fail "amo-metadata not found: $METADATA"
+            args+=(--amo-metadata "$METADATA")
+          fi
+          npx --yes web-ext@10 sign "${args[@]}"
+          rm -rf "$source_dir"
+          gh_success "submitted to addons.mozilla.org"

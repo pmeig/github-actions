@@ -1,0 +1,144 @@
+name: extension build
+description: >
+  build one target of a WebExtension with npm: Node of engines.node (else actions/node/setup), `npm ci` only when the lockfile
+  changed, `npm run build:<target>` (output dist/<target>/), version written into the manifest, zip. Firefox also gets the
+  source archive asked by AMO
+
+inputs:
+  target:
+    required: true
+    description: "chrome (also the package of Opera), edge or firefox"
+  working-directory:
+    required: false
+    default: '.'
+    description: folder of the extension (package.json, lockfile), relative to the repository root
+  version:
+    required: true
+    description: "version written into the manifest: 1 to 4 integers separated by dots (e.g. 1.2.3)"
+
+outputs:
+  package:
+    description: absolute path of the zip of the extension (manifest.json at its root)
+    value: ${{ fromJSON(steps.package.outputs.json || '{}').package }}
+  sources:
+    description: absolute path of the source archive (firefox only, else empty)
+    value: ${{ fromJSON(steps.package.outputs.json || '{}').sources }}
+
+runs:
+  using: composite
+  steps:
+    - name: check inputs
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+      with:
+        run: |
+          case "$TARGET" in
+            chrome|edge|firefox) ;;
+            *) gh_fail "unknown target '$TARGET': chrome, edge or firefox" ;;
+          esac
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || gh_fail "version '$VERSION' is not accepted in a manifest: 1 to 4 integers separated by dots"
+    - uses: pmeig/github-actions/actions/node/version/get@main
+      id: engines
+      with:
+        workspace: ${{ inputs.working-directory }}
+        key: engines.node
+    - name: is node installed
+      id: node
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        RANGE: ${{ steps.engines.outputs.value }}
+      with:
+        run: |
+          found=false
+          if command -v node > /dev/null && command -v npm > /dev/null
+          then
+            # semver: the one bundled with npm; not found there: Node is set up again
+            if [ -z "$RANGE" ] || node -e 'const semver = require(process.argv[1] + "/npm/node_modules/semver"); process.exit(semver.satisfies(process.version, process.argv[2]) ? 0 : 1)' "$(npm root -g)" "$RANGE" 2> /dev/null
+            then
+              found=true
+            fi
+          fi
+          gh_output found "$found"
+    - name: setup node
+      if: ${{ fromJSON(steps.node.outputs.json || '{}').found != 'true' }}
+      uses: pmeig/github-actions/actions/node/setup@main
+      with:
+        workspace: ${{ inputs.working-directory }}
+    - name: dependencies
+      uses: pmeig/github-actions/actions/shell@main
+      with:
+        workspace: ${{ inputs.working-directory }}
+        run: |
+          lockfile=package-lock.json
+          [ -f "$lockfile" ] || lockfile=npm-shrinkwrap.json
+          [ -f "$lockfile" ] || gh_fail "no package-lock.json: npm ci needs it"
+          if command -v sha256sum > /dev/null
+          then
+            hash=$(sha256sum < "$lockfile")
+          else
+            hash=$(shasum -a 256 < "$lockfile")
+          fi
+          hash=${hash%% *}
+          if [ "$(cat node_modules/.lockfile-hash 2> /dev/null)" = "$hash" ]
+          then
+            gh_info "node_modules already matches $lockfile: npm ci skipped"
+          else
+            npm ci
+            mkdir -p node_modules
+            echo "$hash" > node_modules/.lockfile-hash
+          fi
+    - name: build
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+      with:
+        workspace: ${{ inputs.working-directory }}
+        run: |
+          npm run "build:$TARGET"
+          manifest="dist/$TARGET/manifest.json"
+          [ -f "$manifest" ] || gh_fail "npm run build:$TARGET did not write $manifest"
+          jq --arg version "$VERSION" '.version = $version' "$manifest" > "$manifest.tmp"
+          mv "$manifest.tmp" "$manifest"
+    - name: package
+      id: package
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+      with:
+        workspace: ${{ inputs.working-directory }}
+        run: |
+          folder="${RUNNER_TEMP//\\//}/extension"
+          mkdir -p "$folder"
+          package="$folder/$TARGET-$VERSION.zip"
+          rm -f "$package"
+          # the pmeig runner images alias `zip` to a tar.gz writer: only Info-ZIP is a real zip
+          if python3 -c '' 2> /dev/null
+          then
+            python3 - "dist/$TARGET" "$package" <<'PY'
+          import os, sys, zipfile
+          root = sys.argv[1]
+          with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
+              for folder, _, files in os.walk(root):
+                  for name in sorted(files):
+                      path = os.path.join(folder, name)
+                      z.write(path, os.path.relpath(path, root))
+          PY
+          elif zip -v 2> /dev/null | grep -q 'Info-ZIP'
+          then
+            (cd "dist/$TARGET" && zip -qr "$package" .)
+          else
+            gh_fail "no zip tool: python3 or Info-ZIP zip is required on the runner"
+          fi
+          gh_output package "$package"
+          sources=''
+          if [ "$TARGET" = firefox ]
+          then
+            # committed files of the working directory only: no dependency, output nor untracked file (secrets)
+            sources="$folder/$TARGET-$VERSION-sources.zip"
+            git archive --format=zip -o "$sources" HEAD
+          fi
+          gh_output sources "$sources"
