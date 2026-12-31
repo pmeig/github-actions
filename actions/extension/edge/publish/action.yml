@@ -1,0 +1,83 @@
+name: edge extension publish
+description: >
+  update an EXISTING Microsoft Edge Add-ons product with a package and submit it (Add-ons API v1.1, API key); the API cannot
+  create a product nor change its listing: both are done in Partner Center
+
+inputs:
+  package:
+    required: true
+    description: path of the zip (output of extension/build)
+  product-id:
+    required: true
+    description: product id (GUID) of the extension in Partner Center
+  client-id:
+    required: true
+    description: client id of the Publish API page of Partner Center
+  api-key:
+    required: true
+    description: API key of the same page (it expires)
+  notes:
+    required: false
+    default: ''
+    description: notes for certification
+  poll-seconds:
+    required: false
+    default: '10'
+    description: 'seconds between two operation status polls (60 polls max)'
+
+runs:
+  using: composite
+  steps:
+    - name: publish
+      uses: pmeig/github-actions/actions/shell@main
+      env:
+        PACKAGE: ${{ inputs.package }}
+        PRODUCT_ID: ${{ inputs.product-id }}
+        CLIENT_ID: ${{ inputs.client-id }}
+        API_KEY: ${{ inputs.api-key }}
+        NOTES: ${{ inputs.notes }}
+        POLL: ${{ inputs.poll-seconds }}
+      with:
+        run: |
+          for name in PACKAGE PRODUCT_ID CLIENT_ID API_KEY
+          do
+            [ -n "${!name}" ] || gh_fail "empty: $name"
+          done
+          [ -f "$PACKAGE" ] || gh_fail "package not found: $PACKAGE"
+          gh_mask "$API_KEY"
+          gh_mask "$CLIENT_ID"
+          base="https://api.addons.microsoftedge.microsoft.com/v1/products/$PRODUCT_ID/submissions"
+          auth=(-H "Authorization: ApiKey $API_KEY" -H "X-ClientID: $CLIENT_ID")
+          headers="$RUNNER_TEMP/edge-headers.tmp"
+          answer="$RUNNER_TEMP/edge-answer.tmp"
+          trap 'rm -f "$headers" "$answer"' EXIT
+          # <what> <curl arguments>: a call accepted for processing (202), prints the operation id of its Location header
+          start() {
+            local what=$1 code id
+            shift
+            code=$(curl -sS -D "$headers" -o "$answer" -w '%{http_code}' "${auth[@]}" -X POST "$@")
+            [ "$code" = 202 ] || gh_fail "$what refused (HTTP $code): $(head -c 400 "$answer")" >&2
+            id=$(tr -d '\r' < "$headers" | awk 'tolower($1) == "location:" { print $2 }' | tail -n 1)
+            [ -n "$id" ] || gh_fail "$what: no operation id in the answer" >&2
+            echo "${id##*/}"
+          }
+          # <what> <operation url>: polls until the operation is over, fails unless it succeeded
+          wait_for() {
+            local what=$1 status=InProgress code i=0
+            while [ "$status" = InProgress ] && [ "$i" -lt 60 ]
+            do
+              sleep "$POLL"
+              code=$(curl -sS -o "$answer" -w '%{http_code}' "${auth[@]}" "$2")
+              [ "${code:0:1}" = 2 ] || gh_fail "$what status refused (HTTP $code)"
+              status=$(jq -r '.status // empty' "$answer" | tr -d '\r')
+              i=$((i + 1))
+            done
+            [ "$status" = Succeeded ] || gh_fail "$what: status '$status' $(jq -r '[.errorCode, .message, (.errors // [] | tostring)] | map(select(. != null)) | join(" ")' "$answer")"
+          }
+          operation=$(start upload -H 'Content-Type: application/zip' --data-binary @"$PACKAGE" "$base/draft/package") || exit 1
+          wait_for upload "$base/draft/package/operations/$operation"
+          echo "package uploaded"
+          body=$(jq -nc --arg notes "$NOTES" '{notes: $notes}')
+          operation=$(start publication -H 'Content-Type: application/json' --data-binary "$body" "$base") || exit 1
+          wait_for publication "$base/operations/$operation"
+          gh_success "submitted to Edge Add-ons"
